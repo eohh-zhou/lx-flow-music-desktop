@@ -18,6 +18,7 @@ export const settingCategories = [
   { id: 'SettingBackup', targetId: 'backup', titleKey: 'setting__backup' },
   { id: 'SettingQQMusic', targetId: 'qq_music', titleKey: 'qq_music_setting' },
   { id: 'SettingNeteaseMusic', targetId: 'netease_music', titleKey: 'netease_music_setting' },
+  { id: 'SettingCache', targetId: 'cache', titleKey: 'cache__title' },
   { id: 'SettingOther', targetId: 'other', titleKey: 'setting__other' },
   { id: 'SettingUpdate', targetId: 'update', titleKey: 'setting__update' },
   { id: 'SettingAbout', targetId: 'about', titleKey: 'setting__about' },
@@ -119,6 +120,8 @@ const settingItems: Record<SettingCategory, Array<[string, MessageKey, string?]>
     ['hot_key_global_title', 'setting__hot_key_global_title', '后台 背景 全局 全域 shortcut hotkey global'],
   ],
   SettingSync: [
+    ['sync_google_drive', 'cloud__title', 'Google Drive 云端 网盘 谷歌 同步 手機 手机 cloud sync'],
+    ['sync_google_history', 'cloud__history', '历史版本 恢复 衝突 冲突 history restore conflict'],
     ['setting_sync_enable', 'setting__sync_enable'],
     ['sync_mode', 'setting__sync_mode', '手机 手機 设备 裝置 局域网 區域網 服务器 伺服器 客户端 用戶端 地址 密码 密碼 sync server client'],
   ],
@@ -145,14 +148,16 @@ const settingItems: Record<SettingCategory, Array<[string, MessageKey, string?]>
   SettingNeteaseMusic: [
     ['setting_netease_music_enabled', 'netease_music_enable'],
   ],
+  SettingCache: [
+    ['cache_categories', 'cache__categories', '缓存 快取 图片 音频 歌词 换源 推荐 缓存清理 圖片 音訊 歌詞 換源 推薦 cache storage lyrics url recommendations clear'],
+    ['cache_policy', 'cache__limit', '自动 上限 策略 容量 自動 快取 政策 cache limit capacity policy'],
+    ['cache_rules', 'cache__rules', '内存 記憶體 自动清理 自动保留 自动管理 retention memory cache'],
+  ],
   SettingOther: [
     ['setting_transparent_window', 'setting__other_transparent_window'],
     ['other_tray_theme', 'setting__other_tray_theme'],
-    ['other_resource_cache', 'setting__other_resource_cache', '缓存 快取 空间 空間 清理 cache storage clear'],
-    ['other_other_source', 'setting__other_other_cache', '缓存 快取 歌曲链接 歌曲連結 原始歌词 原始歌詞 换源 換源 cache url lyrics'],
     ['other_dislike_list', 'setting__other_dislike_list', '黑名单 黑名單 不喜欢 不喜歡 不感兴趣 不感興趣 屏蔽 dislike blacklist'],
     ['other_lyric_edited', 'setting__other_lyric_edited_cache', '已编辑歌词 已編輯歌詞 清理 清除 cache lyrics'],
-    ['other_listdata', 'setting__other_listdata', '清空 重置 歌单 歌單 reset clear'],
   ],
   SettingUpdate: [
     ['setting__update_tryAutoUpdate', 'setting__update_try_auto_update'],

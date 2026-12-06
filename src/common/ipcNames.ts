@@ -45,6 +45,9 @@ const modules = {
     clear_dislike_music_infos: 'clear_dislike_music_infos',
   },
   winMain: {
+    cloud_sync_action: 'cloud_sync_action',
+    cache_overview: 'cache_overview',
+    cache_clear: 'cache_clear',
     listening_save: 'listening_save',
     listening_get: 'listening_get',
     listening_overview: 'listening_overview',
@@ -166,6 +169,7 @@ const modules = {
     netease_music_account_playlists: 'netease_music_account_playlists',
     netease_music_account_playlist_detail: 'netease_music_account_playlist_detail',
     netease_music_new_songs: 'netease_music_new_songs',
+    netease_music_report_play: 'netease_music_report_play',
     netease_music_playlist_sync_preview: 'netease_music_playlist_sync_preview',
     netease_music_playlist_sync_commit: 'netease_music_playlist_sync_commit',
     ai_recommend_config_get: 'ai_recommend_config_get',

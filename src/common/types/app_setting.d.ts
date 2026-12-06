@@ -1,4 +1,5 @@
 import type { I18n } from '../../lang/i18n'
+import type { ResourceCacheLimit } from './cache'
 
 declare global {
 
@@ -7,6 +8,7 @@ declare global {
 
     interface AppSetting {
       version: string
+      'cache.resourceLimitMB': ResourceCacheLimit
 
       /**
      * 窗口大小id

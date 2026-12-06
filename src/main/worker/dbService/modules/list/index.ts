@@ -26,6 +26,11 @@ import {
 let userLists: LX.DBService.UserListInfo[]
 let musicLists = new Map<string, LX.Music.MusicInfo[]>()
 
+export const invalidateListCache = () => {
+  userLists = queryAllUserList()
+  musicLists.clear()
+}
+
 export const getListMusicLibrary = (listId: string): LibraryTrack[] => {
   const cached = musicLists.get(listId)
   return cached ? cached.map(toLibraryTrack) : queryMusicLibraryByListId(listId)

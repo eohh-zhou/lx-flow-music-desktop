@@ -1,6 +1,8 @@
 <template lang="pug">
-dt#sync
-  | {{ $t('setting__sync') }}
+dt#sync {{ $t('setting__sync') }}
+GoogleDrive
+dt#sync_lan
+  | {{ $t('cloud__lan') }}
   button(class="help-btn" :aria-label="$t('setting__sync_tip')" @click="openUrl('https://lyswhut.github.io/lx-music-doc/desktop/faq/sync')")
     svg-icon(name="help-circle-outline")
 dd
@@ -25,10 +27,12 @@ import { openUrl } from '@common/utils/electron'
 import { appSetting, updateSetting } from '@renderer/store/setting'
 import SyncServer from './SyncServer.vue'
 import SyncClient from './SyncClient.vue'
+import GoogleDrive from './GoogleDrive.vue'
 
 export default {
   name: 'SettingSync',
   components: {
+    GoogleDrive,
     SyncServer,
     SyncClient,
   },

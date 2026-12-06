@@ -7,16 +7,16 @@
   <a href="https://github.com/eohh-zhou/lx-flow-music-desktop/actions/workflows/release.yml"><img src="https://github.com/eohh-zhou/lx-flow-music-desktop/actions/workflows/release.yml/badge.svg" alt="Build status"></a>
 </p>
 
-<p align="center">基于 LX Music Desktop 的个人使用修改版，当前最新版本为 3.4.0。支持 LX个性化推荐、AI推荐、Bilibili 音乐，以及企鹅音乐与网易云音乐的账号推荐和歌单联动。</p>
+<p align="center">基于 LX Music Desktop 的个人使用修改版，当前最新版本为 3.5.0。支持 LX个性化推荐、AI推荐、Bilibili 音乐、缓存策略与 Google Drive 云端同步，以及企鹅音乐与网易云音乐的账号推荐、播放记录同步和歌单联动。</p>
 
-## v3.4.0 更新亮点
+## v3.5.0 更新亮点
 
-- **设置搜索**：按名称、描述或常用关键词查找设置，选择结果后直接定位并高亮对应选项，支持键盘操作。
-- **全页设置**：设置覆盖整个应用内容区域，提供分类导航、返回与完成按钮，打开设置时音乐继续播放。
-- **音乐分享图**：月度、年度报告支持预览、保存 PNG 和复制图片，可选择隐藏歌曲与歌手名称。
-- **统计更清晰**：收听时长统一以小时显示；收听概览保留详细趋势与排行榜，音乐报告专注摘要和分享卡。
+- **为你推荐体验升级**：支持整行双击播放、`Ctrl`/`Shift` 多选批量操作、下一首/稍后待播放队列、完整右键菜单、下载、当前播放音浪指示器、不感兴趣撤销与 AI 偏好区折叠。
+- **网易云播放记录同步**：登录网易云账号后自动同步播放记录，支持网易云直连上报与跨音源曲目匹配，与企鹅音乐同步相互独立。
+- **缓存与策略管理**：在「设置 → 缓存与策略」查看各类缓存占用、按需分类清理，并可配置下次启动生效的资源缓存上限。
+- **Google Drive 云端同步**：在「设置 → 数据同步」接入 Google Drive，支持自动同步、冲突选择、本机安全备份与最近 20 个历史版本恢复。
 
-查看[完整更新公告](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.4.0)及[听歌档案说明](doc/listening.md)。
+查看[完整更新公告](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.5.0)、[缓存管理说明](doc/cache.md)及[Google Drive 同步说明](doc/cloud-sync.md)。
 
 ## 个人使用版说明
 
@@ -31,7 +31,7 @@
 - LX推荐以「我的列表」歌单为基础，逐步结合近期完播、反复播放、实际收听时长和主动跳过记录，推荐歌单里没有的单曲。
 - 可选择曲库范围、探索程度和参考歌单，支持不感兴趣反馈；每首参考歌曲在一次推荐的完整结果中最多带出两首，兼顾不同歌手和专辑。
 - AI推荐可配置兼容模型接口，先规划多个搜索方向，再从真实曲库候选中筛选与排序；候选不足时适量补充检索，避免用不符合需求的歌曲凑数。可自行选择是否使用个人听歌偏好。
-- 两种推荐均以单列歌曲列表展示本次全部合格结果，支持直接播放、加入歌单和不感兴趣反馈。
+- 两种推荐均以单列歌曲列表展示本次全部合格结果，支持整行双击播放、多选批量操作、加入待播放列表、右键菜单、下载、加入歌单与不感兴趣撤销反馈。
 - 收听统计保存在本机；LX推荐不调用模型 API，AI推荐仅在手动生成时调用，打开页面和切换平台读取缓存。
 
 ### 听歌档案与音乐报告
@@ -58,7 +58,7 @@
 ### 网易云音乐
 
 - 登录后可浏览账号创建和收藏的歌单。
-- 支持每日推荐、私人 FM、推荐歌单、推荐新歌；当前播放歌曲会在列表和歌单封面显示节奏条，悬停可暂停或继续。
+- 支持每日推荐、私人 FM、推荐歌单、推荐新歌，以及播放记录自动同步（支持网易云直连与跨音源匹配）；当前播放歌曲会在列表和歌单封面显示节奏条，悬停可暂停或继续。
 - 本地歌单可匹配后增量同步到网易云音乐，保留现有歌曲并按本地顺序排列。
 
 ### 界面与播放
@@ -75,6 +75,8 @@
 
 ### 运行与资源占用
 
+- 在「设置 → 缓存与策略」查看资源、歌曲链接、原始歌词、换源匹配和推荐结果的占用，按分类或批量清理，并设置下次启动生效的资源缓存上限。详见[缓存管理说明](doc/cache.md)。
+- 在「设置 → 数据同步」通过 Google Drive 同步歌单、收藏和不喜欢记录，支持自动同步、冲突选择和历史恢复。首次使用需导入 Google 桌面 OAuth 配置，详见[连接说明](doc/cloud-sync.md)与[手机端通用协议](doc/cloud-sync-protocol.md)。
 - 歌单封面按需读取，侧栏收起或窗口隐藏时暂停后续封面加载。
 - 推荐只读取歌曲身份与偏好所需的信息，继续完整排除「我的列表」里已有的歌曲。
 - 在线歌单、排行榜、歌手资料及混响音效使用有上限的缓存，减少长时间浏览与切换音效带来的额外内存积累。
@@ -82,12 +84,12 @@
 
 ## 下载与更新
 
-请从 [GitHub Releases](https://github.com/eohh-zhou/lx-flow-music-desktop/releases) 下载 Windows x64 版本。当前发布版本：[v3.4.0](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.4.0)。
+请从 [GitHub Releases](https://github.com/eohh-zhou/lx-flow-music-desktop/releases) 下载 Windows x64 版本。当前发布版本：[v3.5.0](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.5.0)。
 
 | 包类型 | 文件名示例 | 适用场景 |
 | --- | --- | --- |
-| Setup 安装版 | `LXFlowMusic-v3.4.0-x64-Setup.exe` | 推荐。安装后可在软件内完成后续更新。 |
-| 绿色免安装版 | `LXFlowMusic-v3.4.0-win_x64-green.7z` | 解压后直接运行 `LXFlowMusic.exe`。不支持自动安装更新。 |
+| Setup 安装版 | `LXFlowMusic-v3.5.0-x64-Setup.exe` | 推荐。安装后可在软件内完成后续更新。 |
+| 绿色免安装版 | `LXFlowMusic-v3.5.0-win_x64-green.7z` | 解压后直接运行 `LXFlowMusic.exe`。不支持自动安装更新。 |
 
 从绿色版迁移到支持自动更新的版本时，只需安装一次 Setup 安装版。
 

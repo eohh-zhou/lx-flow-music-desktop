@@ -1,11 +1,11 @@
 import { onBeforeUnmount } from '@common/utils/vueTools'
 import { useI18n } from '@renderer/plugins/i18n'
 import { musicInfo, playMusicInfo } from '@renderer/store/player/state'
-import { setStop, isEmpty } from '@renderer/plugins/player'
+import { setStop, isEmpty, getDuration } from '@renderer/plugins/player'
 import { playNext, setMusicUrl } from '@renderer/core/player'
 import { setAllStatus } from '@renderer/store/player/action'
 import { appSetting } from '@renderer/store/setting'
-import { reportQQMusicPlay } from '@renderer/utils/ipc'
+import { reportNeteaseMusicPlay, reportQQMusicPlay } from '@renderer/utils/ipc'
 import { dialog } from '@renderer/plugins/Dialog'
 
 export default () => {
@@ -13,7 +13,9 @@ export default () => {
   let retryNum = 0
   let prevTimeoutId: string | null = null
   let isQQMusicLoginAlertShown = false
-  let reportedMusicId = ''
+  let isNeteaseMusicLoginAlertShown = false
+  let reportedQQMusicId = ''
+  let reportedNeteaseMusicId = ''
 
   let loadingTimeout: NodeJS.Timeout | null = null
   let delayNextTimeout: NodeJS.Timeout | null = null
@@ -71,16 +73,9 @@ export default () => {
     setAllStatus(t('player__loading'))
   }
 
-  const handlePlaying = () => {
-    setAllStatus('')
-    clearLoadingTimeout()
-    if (!appSetting['qqMusic.enabled']) return
-    const current = playMusicInfo.musicInfo
-    if (!current) return
-    const info = 'progress' in current ? current.metadata.musicInfo : current
-    const reportKey = `${info.source}:${info.id}`
-    if (reportedMusicId == reportKey) return
-    reportedMusicId = reportKey
+  const syncQQMusicPlay = (info: LX.Music.MusicInfo, reportKey: string) => {
+    if (!appSetting['qqMusic.enabled'] || reportedQQMusicId == reportKey) return
+    reportedQQMusicId = reportKey
     void reportQQMusicPlay({
       source: info.source,
       id: info.id,
@@ -95,7 +90,7 @@ export default () => {
         console.warn('企鹅音乐 play report skipped: song not resolved')
       }
     }).catch(error => {
-      if (reportedMusicId == reportKey) reportedMusicId = ''
+      if (reportedQQMusicId == reportKey) reportedQQMusicId = ''
       console.warn('企鹅音乐 play report failed', error)
       const message = error instanceof Error ? error.message : String(error)
       if (isQQMusicLoginAlertShown || !/企鹅音乐登录状态已失效|module code 1000/i.test(message)) return
@@ -105,6 +100,48 @@ export default () => {
         confirmButtonText: t('alert_button_text'),
       })
     })
+  }
+
+  const syncNeteaseMusicPlay = (info: LX.Music.MusicInfo, reportKey: string) => {
+    if (!appSetting['neteaseMusic.enabled'] || reportedNeteaseMusicId == reportKey) return
+    reportedNeteaseMusicId = reportKey
+    const rawDuration = getDuration()
+    void reportNeteaseMusicPlay({
+      source: info.source,
+      id: info.id,
+      name: info.name,
+      singer: info.singer,
+      albumName: info.meta.albumName,
+      interval: info.interval ?? null,
+      songId: info.source === 'wy' ? String(info.meta.songId) : undefined,
+      albumId: info.source === 'wy' ? info.meta.albumId : undefined,
+      duration: Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration) : undefined,
+    }).then(result => {
+      if (!result.reported && result.reason == 'song-not-resolved') {
+        console.warn('网易云音乐 play report skipped: song not resolved')
+      }
+    }).catch(error => {
+      if (reportedNeteaseMusicId == reportKey) reportedNeteaseMusicId = ''
+      console.warn('网易云音乐 play report failed', error)
+      const message = error instanceof Error ? error.message : String(error)
+      if (isNeteaseMusicLoginAlertShown || !/网易云音乐登录已失效|code 301|code 302/i.test(message)) return
+      isNeteaseMusicLoginAlertShown = true
+      void dialog({
+        message: '网易云音乐登录状态已失效，播放记录无法同步。请前往“设置 → 网易云音乐”重新登录。',
+        confirmButtonText: t('alert_button_text'),
+      })
+    })
+  }
+
+  const handlePlaying = () => {
+    setAllStatus('')
+    clearLoadingTimeout()
+    const current = playMusicInfo.musicInfo
+    if (!current) return
+    const info = 'progress' in current ? current.metadata.musicInfo : current
+    const reportKey = `${info.source}:${info.id}`
+    syncQQMusicPlay(info, reportKey)
+    syncNeteaseMusicPlay(info, reportKey)
   }
 
   const handleEmpied = () => {
@@ -141,7 +178,8 @@ export default () => {
   }
 
   const handleSetPlayInfo = () => {
-    reportedMusicId = ''
+    reportedQQMusicId = ''
+    reportedNeteaseMusicId = ''
     retryNum = 0
     prevTimeoutId = null
     clearDelayNextTimeout()

@@ -18,6 +18,11 @@ const PLAYLIST_SYNC_ADD_BATCH_SIZE = 100
 
 const PLAYLIST_SYNC_RETRY_BATCH_SIZE = 20
 const PLAYLIST_SYNC_RETRY_ATTEMPTS = 3
+const PLAY_REPORT_DEDUPE_MS = 30000
+const PLAY_REPORT_DEFAULT_DURATION = 240
+const PLAY_REPORT_MAX_CACHE = 200
+
+const recentReports = new Map<string, number>()
 
 interface ResolvedPlaylistSyncTrack extends LX.NeteaseMusic.PlaylistSyncUnmatchedTrack {
   songId: string
@@ -845,6 +850,167 @@ const commitPlaylistSync = async(request: LX.NeteaseMusic.PlaylistSyncCommitRequ
     pending.executing = false
   }
 }
+
+interface ResolvedReportSong {
+  id: string
+  albumId: string
+  duration: number
+}
+
+const getValidNeteaseId = (value: unknown) => {
+  const normalized = String(value ?? '').trim()
+  return /^\d+$/.test(normalized) && normalized != '0' ? normalized : ''
+}
+
+const resolveReportDuration = (reportDuration: unknown, interval?: string | null, rawMs?: unknown) => {
+  const msSeconds = Math.round(Number(rawMs ?? 0) / 1000)
+  if (Number.isFinite(msSeconds) && msSeconds > 0) return msSeconds
+  const intervalSeconds = parsePlaylistIntervalSeconds(interval)
+  if (intervalSeconds > 0) return intervalSeconds
+  const directSeconds = Math.round(Number(reportDuration ?? 0))
+  if (Number.isFinite(directSeconds) && directSeconds > 0) return directSeconds
+  return PLAY_REPORT_DEFAULT_DURATION
+}
+
+const isNeteaseAuthError = (error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error)
+  return /登录已失效|code 301|code 302/i.test(message)
+}
+
+const resolveReportSong = async(cookie: string, report: LX.NeteaseMusic.PlayReport): Promise<ResolvedReportSong | null> => {
+  const directSongId = report.source == 'wy' ? getValidNeteaseId(report.songId) : ''
+  if (directSongId) {
+    let albumId = getValidNeteaseId(report.albumId)
+    let duration = parsePlaylistIntervalSeconds(report.interval) || (
+      Number.isFinite(Number(report.duration)) && Number(report.duration) > 0 ? Math.round(Number(report.duration)) : 0
+    )
+    if (!albumId || duration <= 0) {
+      try {
+        const detail = await requestNetease('/weapi/v3/song/detail', {
+          c: JSON.stringify([{ id: Number(directSongId) }]),
+          ids: JSON.stringify([Number(directSongId)]),
+        }, {}, cookie)
+        const song = Array.isArray(detail.songs) ? detail.songs[0] as Record<string, any> | undefined : undefined
+        if (song) {
+          if (!albumId) albumId = getValidNeteaseId(song.al?.id ?? song.album?.id)
+          if (duration <= 0) {
+            const detailSeconds = Math.round(Number(song.dt ?? song.duration ?? 0) / 1000)
+            if (Number.isFinite(detailSeconds) && detailSeconds > 0) duration = detailSeconds
+          }
+        }
+      } catch (error) {
+        if (isNeteaseAuthError(error)) throw error
+      }
+    }
+    return {
+      id: directSongId,
+      albumId,
+      duration: duration > 0 ? duration : PLAY_REPORT_DEFAULT_DURATION,
+    }
+  }
+
+  const name = String(report.name ?? '').trim()
+  if (!name) return null
+  const singer = String(report.singer ?? '').trim()
+  const body = await requestNetease('/weapi/cloudsearch/get/web', {
+    s: `${name} ${singer}`.trim(),
+    type: 1,
+    limit: 10,
+    offset: 0,
+    total: true,
+  }, {}, cookie)
+  const candidates = Array.isArray(body.result?.songs) ? body.result.songs as Array<Record<string, any>> : []
+  const trackInput: LX.NeteaseMusic.PlaylistSyncTrackInput = {
+    id: report.id,
+    source: report.source,
+    name,
+    singer,
+    albumName: report.albumName ?? '',
+    interval: report.interval ?? null,
+  }
+  let bestCandidate: Record<string, any> | null = null
+  let bestScore = 0
+  for (const candidate of candidates) {
+    const score = scorePlaylistCandidate(trackInput, candidate)
+    if (score <= bestScore) continue
+    bestScore = score
+    bestCandidate = candidate
+  }
+  if (!bestCandidate || bestScore < 7) return null
+  const matchedId = getValidNeteaseId(bestCandidate.id)
+  if (!matchedId) return null
+  return {
+    id: matchedId,
+    albumId: getValidNeteaseId(bestCandidate.al?.id ?? bestCandidate.album?.id),
+    duration: resolveReportDuration(report.duration, report.interval, bestCandidate.dt ?? bestCandidate.duration),
+  }
+}
+
+const pruneRecentReports = (now: number) => {
+  if (recentReports.size <= PLAY_REPORT_MAX_CACHE) return
+  for (const [key, timestamp] of recentReports) {
+    if (now - timestamp >= PLAY_REPORT_DEDUPE_MS) recentReports.delete(key)
+  }
+  while (recentReports.size > PLAY_REPORT_MAX_CACHE) {
+    const oldestKey = recentReports.keys().next().value
+    if (oldestKey == null) break
+    recentReports.delete(oldestKey)
+  }
+}
+
+const reportPlay = async(report: LX.NeteaseMusic.PlayReport) => {
+  const cookie = getCookie()
+  if (!hasNeteaseLoginCookie(cookie)) return { reported: false, reason: 'not-configured' }
+  const directSongId = report.source == 'wy' ? getValidNeteaseId(report.songId) : ''
+  const key = directSongId ? `wy:${directSongId}` : `${report.name}\u0000${report.singer}`
+  const now = Date.now()
+  if (now - (recentReports.get(key) ?? 0) < PLAY_REPORT_DEDUPE_MS) return { reported: false, reason: 'deduplicated' }
+  recentReports.set(key, now)
+  pruneRecentReports(now)
+  try {
+    const song = await resolveReportSong(cookie, report)
+    if (!song) {
+      recentReports.delete(key)
+      return { reported: false, reason: 'song-not-resolved' }
+    }
+    const sourceType = song.albumId ? 'album' : 'list'
+    const logs = [
+      {
+        action: 'startplay',
+        json: {
+          id: Number(song.id),
+          type: 'song',
+          source: sourceType,
+          sourceId: song.albumId,
+          mainsite: '1',
+          content: '',
+        },
+      },
+      {
+        action: 'play',
+        json: {
+          download: 0,
+          end: 'playend',
+          id: Number(song.id),
+          source: sourceType,
+          sourceId: song.albumId,
+          time: song.duration,
+          type: 'song',
+          wifi: 0,
+          mainsite: '1',
+        },
+      },
+    ]
+    await requestNetease('/weapi/feedback/weblog', {
+      logs: JSON.stringify(logs),
+    }, { os: 'pc', appver: '2.9.7' }, cookie)
+    return { reported: true }
+  } catch (error) {
+    recentReports.delete(key)
+    throw error
+  }
+}
+
 export default () => {
   mainHandle<string, boolean>(WIN_MAIN_RENDERER_EVENT_NAME.netease_music_set_cookie, async({ params: cookie }) => {
     saveCookie(cookie)
@@ -859,6 +1025,7 @@ export default () => {
   mainHandle<LX.NeteaseMusic.AccountPlaylists>(WIN_MAIN_RENDERER_EVENT_NAME.netease_music_account_playlists, getNeteaseMusicAccountPlaylists)
   mainHandle<LX.NeteaseMusic.AccountPlaylistDetailRequest, LX.NeteaseMusic.AccountPlaylistDetail>(WIN_MAIN_RENDERER_EVENT_NAME.netease_music_account_playlist_detail, async({ params }) => getNeteaseMusicAccountPlaylistDetail(params))
   mainHandle<LX.NeteaseMusic.SongRecommend>(WIN_MAIN_RENDERER_EVENT_NAME.netease_music_new_songs, getNewSongs)
+  mainHandle<LX.NeteaseMusic.PlayReport, { reported: boolean, reason?: string }>(WIN_MAIN_RENDERER_EVENT_NAME.netease_music_report_play, async({ params }) => reportPlay(params))
   mainHandle<LX.NeteaseMusic.PlaylistSyncPreviewRequest, LX.NeteaseMusic.PlaylistSyncPreview>(WIN_MAIN_RENDERER_EVENT_NAME.netease_music_playlist_sync_preview, async({ params }) => previewPlaylistSync(params))
   mainHandle<LX.NeteaseMusic.PlaylistSyncCommitRequest, LX.NeteaseMusic.PlaylistSyncResult>(WIN_MAIN_RENDERER_EVENT_NAME.netease_music_playlist_sync_commit, async({ params }) => commitPlaylistSync(params))
 }

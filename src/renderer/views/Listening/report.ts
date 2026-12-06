@@ -3,8 +3,8 @@ import type { I18n } from '@root/lang/i18n'
 
 export const formatListeningHours = (seconds: number) => {
   const hours = Math.max(0, Number.isFinite(seconds) ? seconds : 0) / 3600
-  if (hours > 0 && hours < 0.01) return '<0.01'
-  return hours.toLocaleString(undefined, { maximumFractionDigits: 2 })
+  if (hours > 0 && hours < 0.1) return '<0.1'
+  return hours.toLocaleString(undefined, { maximumFractionDigits: 1 })
 }
 
 export const listeningHourRange = (hours: number[]) => {

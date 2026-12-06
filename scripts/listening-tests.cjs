@@ -20,8 +20,11 @@ function load(file, mocks = {}, globals = {}) {
 test('Listening hours keep short sessions visible and use fractional hours consistently', () => {
   const { formatListeningHours: hours, listeningHourRange } = load(shareReport)
   assert.equal(hours(0), '0')
-  assert.equal(hours(1), '<0.01')
-  assert.equal(hours(36), '0.01')
+  assert.equal(hours(1), '<0.1')
+  assert.equal(hours(36), '<0.1')
+  assert.equal(hours(360), '0.1')
+  assert.equal(hours(11988), '3.3')
+  assert.equal(hours(12816), '3.6')
   assert.equal(hours(1800), '0.5')
   assert.equal(hours(5400), '1.5')
   assert.equal(hours(-1), '0')

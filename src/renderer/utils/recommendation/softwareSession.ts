@@ -25,6 +25,17 @@ export const saveSoftwareRecommendations = () => {
     return true
   } catch { return false }
 }
+
+export const getSoftwareCacheUsage = () => ({
+  count: sources.reduce((sum, source) => sum + softwareFeeds[source].pool.length, 0),
+  bytes: Buffer.byteLength(localStorage.getItem(key) ?? '', 'utf8'),
+})
+
+export const clearSoftwareCache = () => {
+  const feeds = Object.fromEntries(sources.map(source => [source, empty()]))
+  localStorage.setItem(key, JSON.stringify({ layoutVersion: 2, preferences: softwarePreferences, feeds }))
+  for (const source of sources) Object.assign(softwareFeeds[source], feeds[source])
+}
 try {
   const current = localStorage.getItem(key)
   const raw = current ?? localStorage.getItem('lx__software_recommendations_v4') ?? localStorage.getItem('lx__software_recommendations_v3') ?? localStorage.getItem('lx__software_recommendations_v2') ?? localStorage.getItem('lx__software_recommendations_v1')

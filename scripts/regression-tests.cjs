@@ -161,6 +161,7 @@ function createNeteaseHarness() {
     start: () => handles.get('netease_music_login')({ event: { sender: {} } }),
     status: () => handles.get('netease_music_status')(),
     daily: () => handles.get('netease_music_daily_recommend')(),
+    reportPlay: params => handles.get('netease_music_report_play')({ params }),
     setCookieRows(rows) { cookieRows = rows; cookies.emit('changed') },
     setResponse(callback) { respond = callback },
     setPageLoad(callback) { loadPage = callback },
@@ -264,6 +265,187 @@ test('NetEase guest cookies saved by older versions are not configured accounts'
   assert.equal((await harness.status()).configured, false)
   await assert.rejects(harness.daily(), /请重新登录/)
   assert.equal(harness.requests.length, 0)
+})
+
+test('NetEase play report skips unconfigured accounts, reports wy and cross-source songs, deduplicates and propagates auth expiry', async() => {
+  const harness = createNeteaseHarness()
+  const baseReport = {
+    source: 'wy',
+    id: 'wy_186016',
+    name: '晴天',
+    singer: '周杰伦',
+    albumName: '叶惠美',
+    interval: '04:29',
+    songId: '186016',
+    albumId: '18907',
+  }
+  assert.deepEqual({ ...await harness.reportPlay(baseReport) }, { reported: false, reason: 'not-configured' })
+  assert.equal(harness.requests.length, 0)
+
+  harness.stored.set('cookie', Buffer.from('MUSIC_U=synthetic-account-token; __csrf=csrf123').toString('base64'))
+  harness.setResponse(async url => {
+    if (url.endsWith('/weapi/v3/song/detail')) {
+      return { code: 200, songs: [{ id: 186017, dt: 215000, al: { id: 18908 } }] }
+    }
+    if (url.endsWith('/weapi/cloudsearch/get/web')) {
+      return {
+        code: 200,
+        result: {
+          songs: [
+            { id: 999999, name: '晴天', ar: [{ name: '翻唱歌手' }], al: { id: 1, name: '翻唱' }, dt: 200000 },
+            { id: 186016, name: '晴天', ar: [{ name: '周杰伦' }], al: { id: 18907, name: '叶惠美' }, dt: 269000 },
+          ],
+        },
+      }
+    }
+    return { code: 200, data: 'success' }
+  })
+
+  // Direct NetEase song with complete metadata posts directly to weblog without extra lookups.
+  assert.deepEqual({ ...await harness.reportPlay(baseReport) }, { reported: true })
+  assert.equal(harness.requests.length, 1)
+  assert.ok(harness.requests[0].url.endsWith('/weapi/feedback/weblog'))
+  const directLogs = JSON.parse(harness.requests[0].options.form.logs)
+  assert.equal(directLogs.length, 2)
+  assert.equal(directLogs[0].action, 'startplay')
+  assert.equal(directLogs[0].json.id, 186016)
+  assert.equal(directLogs[0].json.sourceId, '18907')
+  assert.equal(directLogs[1].action, 'play')
+  assert.equal(directLogs[1].json.end, 'playend')
+  assert.equal(directLogs[1].json.time, 269)
+  assert.equal(directLogs[1].json.source, 'album')
+
+  // Repeated report within dedupe window is skipped.
+  assert.deepEqual({ ...await harness.reportPlay(baseReport) }, { reported: false, reason: 'deduplicated' })
+  assert.equal(harness.requests.length, 1)
+
+  // Direct NetEase song missing albumId/interval resolves metadata via song/detail first.
+  assert.deepEqual({ ...await harness.reportPlay({
+    source: 'wy',
+    id: 'wy_186017',
+    name: '七里香',
+    singer: '周杰伦',
+    albumName: '',
+    songId: '186017',
+  }) }, { reported: true })
+  assert.equal(harness.requests[1].url, 'https://music.163.com/weapi/v3/song/detail')
+  assert.equal(harness.requests[2].url, 'https://music.163.com/weapi/feedback/weblog')
+  const detailLogs = JSON.parse(harness.requests[2].options.form.logs)
+  assert.equal(detailLogs[1].json.sourceId, '18908')
+  assert.equal(detailLogs[1].json.time, 215)
+
+  // Cross-source song matches via cloudsearch and reports matched NetEase ID.
+  assert.deepEqual({ ...await harness.reportPlay({
+    source: 'tx',
+    id: 'tx_0039MnYb0qxYhV',
+    name: '晴天',
+    singer: '周杰伦',
+    albumName: '叶惠美',
+    interval: '04:29',
+  }) }, { reported: true })
+  assert.equal(harness.requests[3].url, 'https://music.163.com/weapi/cloudsearch/get/web')
+  assert.equal(harness.requests[4].url, 'https://music.163.com/weapi/feedback/weblog')
+  const matchedLogs = JSON.parse(harness.requests[4].options.form.logs)
+  assert.equal(matchedLogs[1].json.id, 186016)
+  assert.equal(matchedLogs[1].json.sourceId, '18907')
+
+  // Unmatched cross-source song returns song-not-resolved and does not poison dedupe cache.
+  harness.setResponse(async() => ({ code: 200, result: { songs: [] } }))
+  assert.deepEqual({ ...await harness.reportPlay({
+    source: 'bili',
+    id: 'bili_BV1xx411c7mD_1',
+    name: '完全不存在的原创曲目',
+    singer: '未知作者',
+    albumName: '',
+  }) }, { reported: false, reason: 'song-not-resolved' })
+
+  // Expired login throws so renderer can notify user and retry after re-login.
+  harness.setResponse(async() => ({ code: 301 }))
+  await assert.rejects(harness.reportPlay({
+    source: 'wy',
+    id: 'wy_186018',
+    name: '夜曲',
+    singer: '周杰伦',
+    albumName: '十一月的萧邦',
+    interval: '03:46',
+    songId: '186018',
+    albumId: '18909',
+  }), /网易云音乐登录已失效/)
+})
+
+test('usePlayEvent reports playback independently to QQ Music and NetEase Cloud Music', async() => {
+  const events = new EventEmitter()
+  const qqCalls = []
+  const neteaseCalls = []
+  const alerts = []
+  let neteaseReject = null
+  const appSetting = { 'qqMusic.enabled': false, 'neteaseMusic.enabled': true, 'player.autoSkipOnError': false }
+  const playMusicInfo = {
+    musicInfo: {
+      source: 'wy',
+      id: 'wy_186016',
+      name: '晴天',
+      singer: '周杰伦',
+      interval: '04:29',
+      meta: { songId: '186016', albumName: '叶惠美', albumId: '18907' },
+    },
+  }
+  let unmount
+  const subject = loadSource('src/renderer/core/useApp/usePlayer/usePlayEvent.ts', {
+    '@common/utils/vueTools': { onBeforeUnmount: cb => { unmount = cb } },
+    '@renderer/plugins/i18n': { useI18n: () => key => key },
+    '@renderer/store/player/state': { musicInfo: { id: 'wy_186016' }, playMusicInfo },
+    '@renderer/plugins/player': { setStop() {}, isEmpty: () => true, getDuration: () => 269.4 },
+    '@renderer/core/player': { playNext: async() => {}, setMusicUrl() {} },
+    '@renderer/store/player/action': { setAllStatus() {} },
+    '@renderer/store/setting': { appSetting },
+    '@renderer/utils/ipc': {
+      reportQQMusicPlay: async payload => { qqCalls.push(payload); return { reported: true } },
+      reportNeteaseMusicPlay: async payload => {
+        neteaseCalls.push(payload)
+        if (neteaseReject) throw neteaseReject
+        return { reported: true }
+      },
+    },
+    '@renderer/plugins/Dialog': { dialog: async opts => { alerts.push(opts.message) } },
+  }, { window: { app_event: events, lx: { isPlayedStop: false } }, document: { hidden: false } })
+
+  subject.default()
+  // Even with QQ Music disabled, NetEase still receives playback reports.
+  events.emit('playerPlaying')
+  await tick()
+  assert.equal(qqCalls.length, 0)
+  assert.equal(neteaseCalls.length, 1)
+  assert.equal(neteaseCalls[0].songId, '186016')
+  assert.equal(neteaseCalls[0].albumId, '18907')
+  assert.equal(neteaseCalls[0].duration, 269)
+
+  // Duplicate playing events for the same track are deduped until musicToggled.
+  events.emit('playerPlaying')
+  await tick()
+  assert.equal(neteaseCalls.length, 1)
+
+  // Enabling QQ Music reports to both platforms on next track.
+  appSetting['qqMusic.enabled'] = true
+  events.emit('musicToggled')
+  events.emit('playerPlaying')
+  await tick()
+  assert.equal(qqCalls.length, 1)
+  assert.equal(neteaseCalls.length, 2)
+
+  // Auth expiry triggers NetEase alert once and resets dedupe key.
+  neteaseReject = new Error('网易云音乐登录已失效，请重新登录')
+  events.emit('musicToggled')
+  events.emit('playerPlaying')
+  await tick()
+  assert.equal(alerts.length, 1)
+  assert.match(alerts[0], /网易云音乐登录状态已失效/)
+  events.emit('playerPlaying')
+  await tick()
+  assert.equal(alerts.length, 1, 'Auth expiry alert is shown only once per session')
+
+  unmount()
+  assert.equal(events.eventNames().length, 0)
 })
 
 function createSearchHarness(kind) {

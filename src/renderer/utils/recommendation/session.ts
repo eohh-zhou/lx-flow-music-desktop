@@ -75,10 +75,29 @@ export const saveRecommendations = () => {
   } catch { return false }
 }
 
+export const getRecommendationCacheUsage = () => ({
+  count: recommendationSources.reduce((sum, source) => sum + recommendationFeeds[source].pool.length, 0),
+  bytes: Buffer.byteLength(localStorage.getItem(storageKey) ?? '', 'utf8'),
+})
+
+export const clearRecommendationCache = () => {
+  const feeds = Object.fromEntries(recommendationSources.map(source => [source, emptyFeed()]))
+  // Persist first. A failed write must leave the visible feed available.
+  localStorage.setItem(storageKey, JSON.stringify({ algorithmVersion: 3, preferences: recommendationPreferences, feeds, blocked: recommendationBlocked.slice(-200) }))
+  for (const source of recommendationSources) Object.assign(recommendationFeeds[source], feeds[source])
+}
+
 export const blockRecommendation = (row: TrackRecommendation) => {
   const signature = trackSignature(row.music)
   if (!recommendationBlocked.some(item => item.id == row.music.id)) recommendationBlocked.push({ id: row.music.id, signature })
   if (recommendationBlocked.length > 200) recommendationBlocked.splice(0, recommendationBlocked.length - 200)
+  return saveRecommendations()
+}
+
+export const unblockRecommendation = (row: TrackRecommendation) => {
+  const signature = trackSignature(row.music)
+  const index = recommendationBlocked.findIndex(item => item.id == row.music.id || item.signature == signature)
+  if (index > -1) recommendationBlocked.splice(index, 1)
   return saveRecommendations()
 }
 

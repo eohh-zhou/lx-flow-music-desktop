@@ -566,6 +566,9 @@ test('Recommendation results and dismissals persist separately by platform witho
   assert.equal(restored.recommendationFeeds.tx.pool[0].music.id, music.id)
   assert.equal(restored.recommendationFeeds.wy.pool.length, 0)
   assert.equal(restored.getBlockedKeys().has(music.id), true)
+  restored.unblockRecommendation(row(music))
+  assert.equal(restored.getBlockedKeys().has(music.id), false)
+  assert.equal(sessionHarness(storage).getBlockedKeys().has(music.id), false)
 })
 
 test('Damaged cache and malformed cross-platform cached songs cannot break recommendation startup', () => {
@@ -667,21 +670,54 @@ test('Recommendation view cancels stale platform jobs and retains cached songs o
   const queues = []
   const plays = []
   const ownedKeys = new Set()
+  const blockedList = []
+  const tempPlayList = []
+  const addedTempPlays = []
+  const removedTempQueueIds = []
+  let skippedNext = 0
   let configResponse = async() => ({ configured: true })
+  const recUtils = load('src/renderer/views/Recommendations/utils.ts')
+  const playMusicInfo = vue.reactive({ musicInfo: null })
+  const tempListMeta = { id: '' }
   const module = load(file, {
     '@renderer/store': { sourceNames: { value: { tx: 'Tencent', wy: 'NetEase', bili: 'bilibili' } } },
     vue,
     './RecommendationList.vue': {},
+    './utils': recUtils,
     '@common/utils/vueTools': { ...vue, onBeforeUnmount() {} },
     '@common/utils/vueRouter': { useRouter: () => ({ replace() {} }), useRoute: () => route },
     '@renderer/plugins/i18n': { useI18n: () => key => key },
-    '@common/constants': { LIST_IDS: { LOVE: 'love', TEMP: 'temp' } },
-    '@renderer/store/list/state': { userLists: [] },
-    '@renderer/store/list/action': { setTempList: async(id, list) => queues.push({ id, list }) },
-    '@renderer/core/player/action': { playList: (id, index) => plays.push({ id, index }) },
+    '@common/constants': { LIST_IDS: { LOVE: 'love', TEMP: 'temp', PLAY_LATER: null } },
+    '@renderer/store/list/state': { userLists: [], tempListMeta },
+    '@renderer/store/list/action': {
+      setTempList: async(id, list) => { tempListMeta.id = id; queues.push({ id, list }) },
+      removeListMusics: async({ ids }) => { removedTempQueueIds.push(...ids) },
+    },
+    '@renderer/store/player/state': { playMusicInfo, tempPlayList },
+    '@renderer/store/player/action': {
+      addTempPlayList: items => { addedTempPlays.push(...items); tempPlayList.push(...items) },
+      removeTempPlayList: index => { tempPlayList.splice(index, 1) },
+    },
+    '@renderer/core/player/action': {
+      playList: (id, index) => plays.push({ id, index }),
+      playNext: () => { skippedNext++ },
+    },
     '@renderer/core/dislikeList': { hasDislike: () => false },
     '@renderer/utils/aiRecommendation': { getAiRecommendConfig: () => configResponse(), cancelAiRecommendation: async() => {}, createAiJobId: () => 'job', getRecommendationError: error => error.message },
-    '@renderer/utils/recommendation/session': { recommendationPreferences: prefs, recommendationFeeds: feeds, recommendationSources: ['tx', 'wy', 'bili'], recommendationBlocked: [], getBlockedKeys: () => new Set(), saveRecommendations: () => true },
+    '@renderer/utils/recommendation/session': {
+      recommendationPreferences: prefs,
+      recommendationFeeds: feeds,
+      recommendationSources: ['tx', 'wy', 'bili'],
+      recommendationBlocked: blockedList,
+      getBlockedKeys: () => new Set(blockedList.flatMap(item => [item.id, item.signature])),
+      blockRecommendation: item => { blockedList.push({ id: item.music.id, signature: ranking.trackSignature(item.music) }); return true },
+      unblockRecommendation: item => {
+        const index = blockedList.findIndex(entry => entry.id == item.music.id)
+        if (index > -1) blockedList.splice(index, 1)
+        return true
+      },
+      saveRecommendations: () => true,
+    },
     '@renderer/utils/recommendation/profile': { getRecommendationProfile: async() => ({ seeds: [], recentSeeds: [], avoidedSeeds: [], recent: new Set(), owned: new Set(), skipped: new Set() }) },
     '@renderer/utils/recommendation/engine': { generateTracks: input => new Promise((resolve, reject) => pending.push({ input, resolve, reject })) },
     '@renderer/utils/recommendation/providers': { checkCancelled },
@@ -722,6 +758,7 @@ test('Recommendation view cancels stale platform jobs and retains cached songs o
   pending[2].resolve({ pool: completePool, notice: '' })
   await complete
   assert.equal(state.rows.value.length, 32, 'All selected songs are visible without a second batch')
+  assert.equal(state.panelCollapsed.value, true, 'Successful generation collapses the preference panel')
   assert.equal(feeds.wy.ids.length, 32)
   await state.play(31)
   assert.equal(queues[1].list.length, 32, 'Playback uses the entire visible list')
@@ -748,5 +785,158 @@ test('Recommendation view cancels stale platform jobs and retains cached songs o
   resolveConfig({ configured: false })
   await third
   assert.equal(state.showSettings.value, false, 'An outdated configuration lookup must not open a modal on the new platform')
+  assert.equal(state.panelCollapsed.value, false, 'Switching to a platform without recommendations expands the preference panel')
+  prefs.source = 'wy'
+  await vue.nextTick()
+  state.queueAll()
+  assert.equal(addedTempPlays.length, 32, 'Queue all appends all visible AI recommendations to play-later list')
+  assert.equal(addedTempPlays[0].listId, null)
+  await state.playSelected([completePool[2].music, completePool[5].music], 1)
+  assert.equal(queues.at(-1).list.length, 2)
+  assert.equal(plays.at(-1).index, 1)
+  playMusicInfo.musicInfo = completePool[0].music
+  state.dismiss(completePool[0])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(state.rows.value.length, 31)
+  assert.ok(removedTempQueueIds.includes(completePool[0].music.id), 'Dismissing removes the track from the recommendation temp queue')
+  assert.equal(skippedNext, 1, 'Dismissing the currently playing track skips to the next song')
+  state.undoDismiss()
+  assert.equal(state.rows.value.length, 32, 'Undo restores the dismissed recommendation')
+  assert.equal(state.rows.value[0].music.id, completePool[0].music.id)
   scope.stop()
+})
+
+test('RecommendationList supports double-click play, multi-select, play-later queue, context menu and artist search', async() => {
+  const vue = require('vue')
+  const { parse, compileScript } = require('@vue/compiler-sfc')
+  const file = 'src/renderer/views/Recommendations/RecommendationList.vue'
+  const source = compileScript(parse(fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).descriptor, { id: 'rec-list-test' }).content
+  const routes = []
+  const copied = []
+  const openedUrls = []
+  const addedQueue = []
+  const disliked = []
+  let toggled = 0
+  let skippedNext = 0
+  let nowMs = 1000
+  const playMusicInfo = vue.reactive({ musicInfo: null })
+  const appSetting = vue.reactive({ 'download.enable': true, 'download.fileName': '歌名 - 歌手' })
+  const module = load(file, {
+    vue,
+    '@common/utils/vueTools': { ...vue, onBeforeUnmount() {} },
+    '@common/utils/vueRouter': { useRouter: () => ({ push: target => routes.push(target) }) },
+    '@common/utils/electron': { clipboardWriteText: text => copied.push(text), openUrl: url => openedUrls.push(url) },
+    '@common/constants': { LIST_IDS: { PLAY_LATER: null } },
+    '@renderer/store': { sourceNames: { value: { tx: 'Tencent', wy: 'NetEase', bili: 'bilibili' } } },
+    '@renderer/store/utils': { assertApiSupport: src => src != 'bili' },
+    '@renderer/store/setting': { appSetting },
+    '@renderer/store/player/state': { playMusicInfo },
+    '@renderer/store/player/action': { addTempPlayList: items => addedQueue.push(...items) },
+    '@renderer/core/player': { playNext: () => { skippedNext++ }, togglePlay: () => { toggled++ } },
+    '@renderer/core/dislikeList': { addDislikeInfo: async items => { disliked.push(...items) }, hasDislike: music => !!music && disliked.some(item => item.name == music.name) },
+    '@renderer/utils/musicSdk': { __esModule: true, default: { tx: { getMusicDetailPageUrl: info => `https://y.qq.com/song/${info.songmid}` } } },
+    '@renderer/utils': { formatMusicName: (_fmt, name, singer) => `${name} - ${singer}`, toOldMusicInfo: m => ({ songmid: m.meta.songId }) },
+    '@renderer/plugins/Dialog': { dialog: { confirm: async() => true } },
+    '@renderer/plugins/i18n': { useI18n: () => key => key },
+  }, { window: { performance: { now: () => nowMs }, getSelection: () => ({ toString: () => '' }) } }, source)
+
+  const listRows = [row(song('1', 'Singer A', 'Alpha', 'tx')), row(song('2', 'Singer B', 'Beta', 'tx')), row(song('3', 'Singer C', 'Gamma', 'wy'))]
+  const events = []
+  const props = vue.reactive({ rows: listRows, showSource: true })
+  const scope = vue.effectScope()
+  const state = scope.run(() => module.default.setup(props, {
+    emit: (name, ...args) => events.push({ name, args }),
+    expose() {},
+  }))
+
+  // Double-click on row triggers play
+  state.handleRowClick({ shiftKey: false, ctrlKey: false, metaKey: false }, 1)
+  assert.equal(events.filter(e => e.name == 'play').length, 0)
+  nowMs += 200
+  state.handleRowClick({ shiftKey: false, ctrlKey: false, metaKey: false }, 1)
+  assert.deepEqual(events.filter(e => e.name == 'play')[0].args, [1])
+
+  // Cover click toggles play/pause when already playing
+  playMusicInfo.musicInfo = listRows[1].music
+  state.handleCoverPlay(1)
+  assert.equal(toggled, 1)
+  state.handleCoverPlay(0)
+  assert.deepEqual(events.filter(e => e.name == 'play').at(-1).args, [0])
+
+  // Ctrl + Shift multi-select and play-later / play-next
+  state.handleRowClick({ shiftKey: false, ctrlKey: true, metaKey: false }, 0)
+  state.handleRowClick({ shiftKey: false, ctrlKey: true, metaKey: false }, 2)
+  assert.equal(state.selectedRows.value.length, 2)
+  state.handleQueueTracks(state.selectedMusics.value, true)
+  assert.equal(addedQueue.length, 2)
+  assert.equal(addedQueue[0].isTop, true)
+  assert.equal(addedQueue[0].listId, null)
+  assert.equal(state.selectedRows.value.length, 0, 'Batch queue clears selection')
+
+  // Shift range select and context menu multi-play
+  state.handleRowClick({ shiftKey: false, ctrlKey: false, metaKey: false }, 0)
+  nowMs += 600
+  state.handleRowClick({ shiftKey: true, ctrlKey: false, metaKey: false }, 2)
+  assert.equal(state.selectedRows.value.length, 3)
+  state.handleRowContextMenu({ pageX: 10, pageY: 20 }, 1)
+  await vue.nextTick()
+  state.handleMenuClick({ action: 'play' })
+  const playSelectedEvent = events.find(e => e.name == 'play-selected')
+  assert.equal(playSelectedEvent.args[0].length, 3)
+  assert.equal(playSelectedEvent.args[1], 1)
+
+  // Re-opening context menu directly on another row preserves new target index
+  state.handleRowContextMenu({ pageX: 10, pageY: 20 }, 0)
+  await vue.nextTick()
+  state.handleRowContextMenu({ pageX: 30, pageY: 40 }, 2)
+  await vue.nextTick()
+  state.handleMenuClick({ action: 'copyName' })
+  assert.equal(copied.at(-1), 'Gamma - Singer C')
+
+  // Artist click jumps to search, detail opens URL, dislike skips playing song
+  state.handleSearchSinger(listRows[0])
+  assert.equal(routes.at(-1).path, '/search')
+  assert.equal(routes.at(-1).query.text, 'Singer A')
+  state.handleRowContextMenu({ pageX: 10, pageY: 20 }, 0)
+  await vue.nextTick()
+  state.handleMenuClick({ action: 'sourceDetail' })
+  assert.equal(openedUrls.at(-1), 'https://y.qq.com/song/1')
+  playMusicInfo.musicInfo = listRows[0].music
+  state.handleRowContextMenu({ pageX: 10, pageY: 20 }, 0)
+  await vue.nextTick()
+  state.handleMenuClick({ action: 'dislike' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(disliked.length, 1)
+  assert.equal(skippedNext, 1)
+
+  scope.stop()
+})
+
+test('Recommendation utilities format times, backfill dismissed slots, restore undo order and sync playback', async() => {
+  const recUtils = load('src/renderer/views/Recommendations/utils.ts')
+  const fixedNow = new Date(2026, 11, 6, 16, 30).getTime()
+  assert.equal(recUtils.formatRecommendationTime(new Date(2026, 11, 6, 9, 5).getTime(), fixedNow), '09:05')
+  assert.equal(recUtils.formatRecommendationTime(new Date(2026, 11, 5, 21, 15).getTime(), fixedNow), '12-05 21:15')
+  assert.equal(recUtils.formatRecommendationTime(new Date(2025, 0, 2, 8, 0).getTime(), fixedNow), '2025-01-02')
+
+  const pool = [row(song('1', 'A')), row(song('2', 'B')), row(song('3', 'C')), row(song('4', 'D'))]
+  const backfilled = recUtils.dismissAndBackfillIds(['tx_1', 'tx_2'], pool, ['tx_1'], rows => rows, 2)
+  assert.deepEqual(Array.from(backfilled), ['tx_2', 'tx_3'])
+  const restored = recUtils.restoreDismissedFeedIds(backfilled, ['tx_1', 'tx_2'], ['tx_1'], new Set(pool.map(r => r.music.id)))
+  assert.deepEqual(Array.from(restored), ['tx_1', 'tx_2', 'tx_3'])
+
+  const tempQueue = [{ musicInfo: { id: 'tx_1' } }, { musicInfo: { id: 'tx_2' } }]
+  const order = []
+  await recUtils.syncPlaybackAfterDismiss({
+    removedIds: ['tx_1'],
+    tempListId: 'recommendations:tx',
+    tempListPrefix: 'recommendations:',
+    playingMusicId: 'tx_1',
+    tempPlayList: tempQueue,
+    removeTempPlayList: idx => tempQueue.splice(idx, 1),
+    removeTempQueueMusics: async ids => { order.push(['remove', ...ids]) },
+    playNext: async auto => { order.push(['next', auto]) },
+  })
+  assert.deepEqual(tempQueue, [{ musicInfo: { id: 'tx_2' } }])
+  assert.deepEqual(order, [['remove', 'tx_1'], ['next', true]])
 })

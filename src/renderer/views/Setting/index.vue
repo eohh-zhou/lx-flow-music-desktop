@@ -69,6 +69,7 @@ import SettingNetwork from './components/SettingNetwork.vue'
 import SettingOdc from './components/SettingOdc.vue'
 import SettingBackup from './components/SettingBackup.vue'
 import SettingOther from './components/SettingOther.vue'
+import SettingCache from './components/SettingCache.vue'
 import SettingQQMusic from './components/SettingQQMusic.vue'
 import SettingNeteaseMusic from './components/SettingNeteaseMusic.vue'
 import SettingUpdate from './components/SettingUpdate.vue'
@@ -94,6 +95,7 @@ export default {
     SettingOdc,
     SettingBackup,
     SettingOther,
+    SettingCache,
     SettingQQMusic,
     SettingNeteaseMusic,
     SettingUpdate,

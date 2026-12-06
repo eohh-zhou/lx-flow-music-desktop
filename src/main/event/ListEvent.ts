@@ -27,6 +27,11 @@ const fixListIdType = (lists: LX.List.UserListInfo[] | LX.List.UserListInfoFull[
 }
 
 export class Event extends EventEmitter {
+  notifyCloudListReplace(listData: LX.Sync.List.ListData) {
+    this.emit('list_data_overwrite', listData, true)
+    this.list_changed()
+  }
+
   list_changed() {
     this.emit('list_changed')
   }

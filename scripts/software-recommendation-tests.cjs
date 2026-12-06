@@ -347,22 +347,56 @@ test('Software view cancels outdated requests, keeps results on failure and play
   const queues = []
   const eventHub = new EventEmitter()
   let ownedLibrary = new Set()
+  let deferOwned = null
   let unmount
   let resolveArtist
+  const blockedList = []
+  const tempPlayList = []
+  const addedTempPlays = []
+  const removedTempQueueIds = []
+  let skippedNext = 0
+  const tempListMeta = { id: '' }
+  const playMusicInfo = vue.reactive({ musicInfo: null })
+  const recUtils = load('src/renderer/views/Recommendations/utils.ts')
   const module = load(file, {
     '@renderer/store': { sourceNames: { value: { tx: 'Tencent', wy: 'NetEase', bili: 'bilibili' } } },
     vue,
     './RecommendationList.vue': {},
-    '@common/utils/vueTools': { ...vue, onBeforeUnmount(callback) { unmount = callback } },
+    './utils': recUtils,
+    '@common/utils/vueTools': { ...vue, onMounted() {}, onBeforeUnmount(callback) { unmount = callback } },
     '@renderer/plugins/i18n': { useI18n: () => key => key },
-    '@renderer/store/list/state': { userLists: [{ id: 'one', name: 'Mine' }, { id: 'two', name: 'Also mine' }] },
-    '@renderer/store/list/action': { setTempList: async(id, list) => queues.push({ id, list }) },
-    '@common/constants': { LIST_IDS: { TEMP: 'temp' } },
-    '@renderer/core/player/action': { playList: (id, index) => plays.push({ id, index }) },
+    '@renderer/store/list/state': { userLists: [{ id: 'one', name: 'Mine' }, { id: 'two', name: 'Also mine' }], tempListMeta },
+    '@renderer/store/list/action': {
+      setTempList: async(id, list) => { tempListMeta.id = id; queues.push({ id, list }) },
+      removeListMusics: async({ ids }) => { removedTempQueueIds.push(...ids) },
+    },
+    '@common/constants': { LIST_IDS: { TEMP: 'temp', PLAY_LATER: null } },
+    '@renderer/store/player/state': { playMusicInfo, tempPlayList },
+    '@renderer/store/player/action': {
+      addTempPlayList: items => { addedTempPlays.push(...items); tempPlayList.push(...items) },
+      removeTempPlayList: index => { tempPlayList.splice(index, 1) },
+    },
+    '@renderer/core/player/action': {
+      playList: (id, index) => plays.push({ id, index }),
+      playNext: () => { skippedNext++ },
+    },
     '@renderer/core/dislikeList': { hasDislike: () => false },
-    '@renderer/utils/recommendation/session': { getBlockedKeys: () => new Set(), recommendationBlocked: [], saveRecommendations: () => true },
+    '@renderer/utils/recommendation/session': {
+      getBlockedKeys: () => new Set(blockedList.flatMap(item => [item.id, item.signature])),
+      recommendationBlocked: blockedList,
+      blockRecommendation: item => { blockedList.push({ id: item.music.id, signature: ranking.trackSignature(item.music) }); return true },
+      unblockRecommendation: item => {
+        const index = blockedList.findIndex(entry => entry.id == item.music.id)
+        if (index > -1) blockedList.splice(index, 1)
+        return true
+      },
+      saveRecommendations: () => true,
+    },
     '@renderer/utils/recommendation/softwareSession': { softwarePreferences: prefs, softwareFeeds: feeds, saveSoftwareRecommendations: () => true },
-    '@renderer/utils/recommendation/softwareData': { getOwnedLibraryKeys: async() => ownedLibrary, getSoftwareProfile: (lists, signal) => { profiles.push({ lists, signal }); return Promise.resolve({ seeds: [{ track: song('seed') }], owned: new Set(), qualified: 1 }) } },
+    '@renderer/utils/recommendation/softwareData': {
+      getOwnedLibraryKeys: async() => deferOwned ? await deferOwned() : ownedLibrary,
+      getSoftwareProfile: (lists, signal) => { profiles.push({ lists, signal }); return Promise.resolve({ seeds: [{ track: song('seed') }], owned: new Set(), qualified: 1 }) },
+    },
     '@renderer/utils/recommendation/softwareProfile': softwareProfile,
     '@renderer/utils/recommendation/softwareEngine': { generateSoftwareTracks: (_profile, options) => new Promise((resolve, reject) => pending.push({ options, resolve, reject })) },
     '@renderer/utils/recommendation/softwareMmr': softwareMmr,
@@ -421,6 +455,31 @@ test('Software view cancels outdated requests, keeps results on failure and play
   await state.play(29)
   assert.equal(queues[1].list.length, 30)
   assert.equal(plays[1].index, 29)
+  // Refreshing owned library after initial load must not blank visible rows while pending.
+  let finishOwnedRefresh
+  deferOwned = () => new Promise(resolve => { finishOwnedRefresh = () => resolve(new Set()) })
+  eventHub.emit('myListUpdate', ['one'])
+  assert.equal(state.rows.value.length, 30, 'Incremental library refresh must not flash an empty recommendation list')
+  finishOwnedRefresh()
+  deferOwned = null
+  await tick()
+  // Queue all, play selected, dismiss with pool backfill + queue sync + undo.
+  state.queueAll()
+  assert.equal(addedTempPlays.length, 30, 'Queue all sends all visible tracks to play-later')
+  assert.equal(addedTempPlays[0].listId, null)
+  await state.playSelected([state.rows.value[1].music, state.rows.value[4].music], 1)
+  assert.equal(queues.at(-1).list.length, 2)
+  assert.equal(plays.at(-1).index, 1)
+  const dismissedRow = state.rows.value[0]
+  playMusicInfo.musicInfo = dismissedRow.music
+  state.dismiss(dismissedRow)
+  await tick()
+  assert.equal(state.rows.value.length, 30, 'Dismissing a track promotes an eligible surplus pool candidate within the same reference cap')
+  assert.equal(state.rows.value.some(item => item.music.id == dismissedRow.music.id), false)
+  assert.ok(removedTempQueueIds.includes(dismissedRow.music.id))
+  assert.equal(skippedNext, 1)
+  state.undoDismiss()
+  assert.equal(state.rows.value[0].music.id, dismissedRow.music.id, 'Undo restores the dismissed track to its original position')
   feeds.wy.pool = []; feeds.wy.ids = []
   const preview = state.run()
   await tick()

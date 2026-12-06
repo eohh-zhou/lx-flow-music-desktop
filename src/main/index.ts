@@ -13,6 +13,7 @@ import { isLinux, log } from '@common/utils'
 import { initAppSetting } from '@main/app'
 import registerModules from '@main/modules'
 import { isExistWindow } from '@main/modules/winMain'
+import { initResourceCachePolicy } from '@main/utils/resourceCachePolicy'
 
 app.setName('LX Flow Music')
 if (process.platform == 'win32') app.setAppUserModelId('io.lxflowmusic.desktop')
@@ -48,6 +49,7 @@ const init = () => {
 initGlobalData()
 applyElectronEnvParams()
 setUserDataPath()
+initResourceCachePolicy()
 // Resolve the final user-data directory before taking the single-instance lock.
 // This is required for portable builds and prevents an older instance from
 // swallowing a newly launched build into the background.

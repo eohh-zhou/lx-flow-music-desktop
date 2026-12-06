@@ -57,6 +57,18 @@ declare global {
       total: number
     }
 
+    interface PlayReport {
+      source: LX.Source
+      id: string
+      name: string
+      singer: string
+      albumName: string
+      interval?: string | null
+      songId?: string | number
+      albumId?: string | number
+      duration?: number
+    }
+
     interface PlaylistSyncTrackInput {
       id: string
       source: LX.Source

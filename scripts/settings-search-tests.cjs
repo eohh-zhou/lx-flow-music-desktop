@@ -19,13 +19,14 @@ const index = (locale = 0, platform = 'win32') => createSettingSearchIndex(key =
 }, dictionaries, platform)
 
 test('Every indexed result has exactly one target in its settings component', () => {
-  assert.equal(settingCategories.length, 18)
+  assert.equal(settingCategories.length, 19)
   const items = index(0, 'darwin')
   assert.equal(new Set(items.map(item => item.id)).size, items.length)
   for (const item of items) {
     const component = item.category === 'SettingSync' ? 'SettingSync/index' : item.category
     const content = fs.readFileSync(path.join(root, `src/renderer/views/Setting/components/${component}.vue`), 'utf8')
-    const template = content.split('</template>')[0]
+    const child = item.category === 'SettingSync' ? fs.readFileSync(path.join(root, 'src/renderer/views/Setting/components/SettingSync/GoogleDrive.vue'), 'utf8').split('<script')[0] : ''
+    const template = content.split('</template>')[0] + child
     const targets = template.match(new RegExp(`(?:#${item.targetId}(?![\\w-])|id="${item.targetId}")`, 'g')) || []
     assert.equal(targets.length, 1, `${item.category}: ${item.targetId}`)
   }
@@ -37,6 +38,10 @@ test('Simplified, traditional, English and common aliases work in every interfac
     for (const query of ['音质', '無損', 'quality', 'ＦＬＡＣ']) {
       assert.ok(searchSettings(items, query).some(item => item.targetId === 'basic_play_quality'), query)
     }
+    assert.ok(searchSettings(items, 'cache limit').some(item => item.category === 'SettingCache'))
+    assert.ok(searchSettings(items, 'Google Drive').some(item => item.targetId === 'sync_google_drive'))
+    assert.ok(searchSettings(items, '云端历史版本').some(item => item.targetId === 'sync_google_history'))
+    assert.ok(searchSettings(items, '缓存清理').some(item => item.targetId === 'cache_categories'))
     assert.ok(searchSettings(items, '黑名单').some(item => item.targetId === 'other_dislike_list'))
     assert.ok(searchSettings(items, '睡眠 定时').some(item => item.targetId === 'basic_play_timeout'))
     assert.ok(searchSettings(items, 'FONT').some(item => item.targetId === 'basic_font'))

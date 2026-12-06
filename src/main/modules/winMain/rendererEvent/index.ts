@@ -16,6 +16,8 @@ import qqMusic from './qqMusic'
 import neteaseMusic from './neteaseMusic'
 import aiRecommendation from './aiRecommendation'
 import listening from './listening'
+import cache from './cache'
+import cloudSync from '@main/modules/cloudSync'
 import { sendEvent } from '../main'
 
 export * from './app'
@@ -47,6 +49,8 @@ export default () => {
   neteaseMusic()
   aiRecommendation()
   listening()
+  cache()
+  cloudSync()
 
   global.lx.event_app.on('updated_config', (keys, setting) => {
     sendConfigChange(setting)

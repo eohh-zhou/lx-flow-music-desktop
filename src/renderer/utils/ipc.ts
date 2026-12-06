@@ -756,6 +756,10 @@ export const getNeteaseMusicNewSongs = async() => {
   return rendererInvoke<LX.NeteaseMusic.SongRecommend>(WIN_MAIN_RENDERER_EVENT_NAME.netease_music_new_songs)
 }
 
+export const reportNeteaseMusicPlay = async(report: LX.NeteaseMusic.PlayReport) => {
+  return rendererInvoke<LX.NeteaseMusic.PlayReport, { reported: boolean, reason?: string }>(WIN_MAIN_RENDERER_EVENT_NAME.netease_music_report_play, report)
+}
+
 export const previewNeteaseMusicPlaylistSync = async(request: LX.NeteaseMusic.PlaylistSyncPreviewRequest) => {
   return rendererInvoke<LX.NeteaseMusic.PlaylistSyncPreviewRequest, LX.NeteaseMusic.PlaylistSyncPreview>(WIN_MAIN_RENDERER_EVENT_NAME.netease_music_playlist_sync_preview, request)
 }

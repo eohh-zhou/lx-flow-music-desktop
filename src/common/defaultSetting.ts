@@ -24,6 +24,7 @@ const defaultSetting: LX.AppSetting = {
   'common.transparentWindow': true,
   'common.tryAutoUpdate': true,
   'common.showChangeLog': true,
+  'cache.resourceLimitMB': 0,
   'qqMusic.enabled': true,
   'neteaseMusic.enabled': true,
 

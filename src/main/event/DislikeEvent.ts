@@ -2,6 +2,11 @@ import { EventEmitter } from 'events'
 
 
 export class Event extends EventEmitter {
+  notifyCloudDislikeReplace(rules: string) {
+    this.emit('dislike_data_overwrite', rules, true)
+    this.dislike_changed()
+  }
+
   dislike_changed() {
     this.emit('dislike_changed')
   }

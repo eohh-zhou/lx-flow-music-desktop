@@ -46,6 +46,7 @@ const modules = {
   },
   winMain: {
     cloud_sync_action: 'cloud_sync_action',
+    webdav_sync_action: 'webdav_sync_action',
     cache_overview: 'cache_overview',
     cache_clear: 'cache_clear',
     listening_save: 'listening_save',

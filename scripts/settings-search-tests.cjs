@@ -25,7 +25,10 @@ test('Every indexed result has exactly one target in its settings component', ()
   for (const item of items) {
     const component = item.category === 'SettingSync' ? 'SettingSync/index' : item.category
     const content = fs.readFileSync(path.join(root, `src/renderer/views/Setting/components/${component}.vue`), 'utf8')
-    const child = item.category === 'SettingSync' ? fs.readFileSync(path.join(root, 'src/renderer/views/Setting/components/SettingSync/GoogleDrive.vue'), 'utf8').split('<script')[0] : ''
+    const child = item.category === 'SettingSync'
+      ? fs.readFileSync(path.join(root, 'src/renderer/views/Setting/components/SettingSync/WebDAV.vue'), 'utf8').split('<script')[0]
+        + fs.readFileSync(path.join(root, 'src/renderer/views/Setting/components/SettingSync/GoogleDrive.vue'), 'utf8').split('<script')[0]
+      : ''
     const template = content.split('</template>')[0] + child
     const targets = template.match(new RegExp(`(?:#${item.targetId}(?![\\w-])|id="${item.targetId}")`, 'g')) || []
     assert.equal(targets.length, 1, `${item.category}: ${item.targetId}`)
@@ -39,6 +42,8 @@ test('Simplified, traditional, English and common aliases work in every interfac
       assert.ok(searchSettings(items, query).some(item => item.targetId === 'basic_play_quality'), query)
     }
     assert.ok(searchSettings(items, 'cache limit').some(item => item.category === 'SettingCache'))
+    assert.ok(searchSettings(items, 'WebDAV').some(item => item.targetId === 'sync_webdav'))
+    assert.ok(searchSettings(items, '坚果云').some(item => item.targetId === 'sync_webdav'))
     assert.ok(searchSettings(items, 'Google Drive').some(item => item.targetId === 'sync_google_drive'))
     assert.ok(searchSettings(items, '云端历史版本').some(item => item.targetId === 'sync_google_history'))
     assert.ok(searchSettings(items, '缓存清理').some(item => item.targetId === 'cache_categories'))

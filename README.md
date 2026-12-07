@@ -7,16 +7,13 @@
   <a href="https://github.com/eohh-zhou/lx-flow-music-desktop/actions/workflows/release.yml"><img src="https://github.com/eohh-zhou/lx-flow-music-desktop/actions/workflows/release.yml/badge.svg" alt="Build status"></a>
 </p>
 
-<p align="center">基于 LX Music Desktop 的个人使用修改版，当前最新版本为 3.5.0。支持 LX个性化推荐、AI推荐、Bilibili 音乐、缓存策略与 Google Drive 云端同步，以及企鹅音乐与网易云音乐的账号推荐、播放记录同步和歌单联动。</p>
+<p align="center">基于 LX Music Desktop 的个人使用修改版，当前最新版本为 3.5.1。支持 LX个性化推荐、AI推荐、Bilibili 音乐、缓存策略与 WebDAV / Google Drive 云端同步，以及企鹅音乐与网易云音乐的账号推荐、播放记录同步和歌单联动。</p>
 
-## v3.5.0 更新亮点
+## v3.5.1 更新亮点
 
-- **为你推荐体验升级**：支持整行双击播放、`Ctrl`/`Shift` 多选批量操作、下一首/稍后待播放队列、完整右键菜单、下载、当前播放音浪指示器、不感兴趣撤销与 AI 偏好区折叠。
-- **网易云播放记录同步**：登录网易云账号后自动同步播放记录，支持网易云直连上报与跨音源曲目匹配，与企鹅音乐同步相互独立。
-- **缓存与策略管理**：在「设置 → 缓存与策略」查看各类缓存占用、按需分类清理，并可配置下次启动生效的资源缓存上限。
-- **Google Drive 云端同步**：在「设置 → 数据同步」接入 Google Drive，支持自动同步、冲突选择、本机安全备份与最近 20 个历史版本恢复。
+- **WebDAV 云端同步（坚果云免建项目直连）**：在「设置 → 数据同步」接入标准 WebDAV 同步，内置坚果云一键模板与配置引导，与手机版 `/LX_Music/playlists.json` 无缝互通；支持双向自动同步、首次/冲突安全选择、覆盖前本机自动备份与系统加密存储密码。
 
-查看[完整更新公告](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.5.0)、[缓存管理说明](doc/cache.md)及[Google Drive 同步说明](doc/cloud-sync.md)。
+查看[完整更新公告](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.5.1)、[缓存管理说明](doc/cache.md)及[Google Drive 同步说明](doc/cloud-sync.md)。
 
 ## 个人使用版说明
 
@@ -76,7 +73,7 @@
 ### 运行与资源占用
 
 - 在「设置 → 缓存与策略」查看资源、歌曲链接、原始歌词、换源匹配和推荐结果的占用，按分类或批量清理，并设置下次启动生效的资源缓存上限。详见[缓存管理说明](doc/cache.md)。
-- 在「设置 → 数据同步」通过 Google Drive 同步歌单、收藏和不喜欢记录，支持自动同步、冲突选择和历史恢复。首次使用需导入 Google 桌面 OAuth 配置，详见[连接说明](doc/cloud-sync.md)与[手机端通用协议](doc/cloud-sync-protocol.md)。
+- 在「设置 → 数据同步」支持 **WebDAV 云端同步**（内置坚果云预设，与手机版 `/LX_Music/playlists.json` 互通，密码加密存储）和 **Google Drive 云端同步**（支持冲突选择和最近 20 个历史版本恢复，详见[连接说明](doc/cloud-sync.md)与[手机端通用协议](doc/cloud-sync-protocol.md)）。
 - 歌单封面按需读取，侧栏收起或窗口隐藏时暂停后续封面加载。
 - 推荐只读取歌曲身份与偏好所需的信息，继续完整排除「我的列表」里已有的歌曲。
 - 在线歌单、排行榜、歌手资料及混响音效使用有上限的缓存，减少长时间浏览与切换音效带来的额外内存积累。
@@ -84,12 +81,12 @@
 
 ## 下载与更新
 
-请从 [GitHub Releases](https://github.com/eohh-zhou/lx-flow-music-desktop/releases) 下载 Windows x64 版本。当前发布版本：[v3.5.0](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.5.0)。
+请从 [GitHub Releases](https://github.com/eohh-zhou/lx-flow-music-desktop/releases) 下载 Windows x64 版本。当前发布版本：[v3.5.1](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.5.1)。
 
 | 包类型 | 文件名示例 | 适用场景 |
 | --- | --- | --- |
-| Setup 安装版 | `LXFlowMusic-v3.5.0-x64-Setup.exe` | 推荐。安装后可在软件内完成后续更新。 |
-| 绿色免安装版 | `LXFlowMusic-v3.5.0-win_x64-green.7z` | 解压后直接运行 `LXFlowMusic.exe`。不支持自动安装更新。 |
+| Setup 安装版 | `LXFlowMusic-v3.5.1-x64-Setup.exe` | 推荐。安装后可在软件内完成后续更新。 |
+| 绿色免安装版 | `LXFlowMusic-v3.5.1-win_x64-green.7z` | 解压后直接运行 `LXFlowMusic.exe`。不支持自动安装更新。 |
 
 从绿色版迁移到支持自动更新的版本时，只需安装一次 Setup 安装版。
 

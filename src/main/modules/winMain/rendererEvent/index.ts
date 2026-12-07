@@ -18,6 +18,7 @@ import aiRecommendation from './aiRecommendation'
 import listening from './listening'
 import cache from './cache'
 import cloudSync from '@main/modules/cloudSync'
+import webdavSync from '@main/modules/webdavSync'
 import { sendEvent } from '../main'
 
 export * from './app'
@@ -51,6 +52,7 @@ export default () => {
   listening()
   cache()
   cloudSync()
+  webdavSync()
 
   global.lx.event_app.on('updated_config', (keys, setting) => {
     sendConfigChange(setting)

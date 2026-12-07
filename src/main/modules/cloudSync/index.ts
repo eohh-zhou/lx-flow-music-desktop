@@ -11,7 +11,7 @@ import { GoogleDrive } from './google'
 import { CloudEngine } from './engine'
 import type { CloudJournal } from './engine'
 
-const errorCodes = new Set(['invalid_client', 'secure_storage', 'not_configured', 'not_connected', 'network', 'auth_expired', 'auth_cancelled', 'auth_timeout', 'auth_listener', 'drive_access', 'rate_limit', 'google_error', 'missing_revision', 'unsupported_protocol', 'invalid_data', 'incomplete_history', 'too_many_conflicts', 'history_limit', 'too_large', 'local_changed', 'retry_sync', 'conflict_changed', 'invalid_choice', 'resolve_first', 'lan_enabled', 'invalid_device', 'busy', 'disconnect_first'])
+const errorCodes = new Set(['invalid_client', 'secure_storage', 'not_configured', 'not_connected', 'network', 'auth_expired', 'auth_cancelled', 'auth_timeout', 'auth_listener', 'drive_access', 'rate_limit', 'google_error', 'missing_revision', 'unsupported_protocol', 'invalid_data', 'incomplete_history', 'too_many_conflicts', 'history_limit', 'too_large', 'local_changed', 'retry_sync', 'conflict_changed', 'invalid_choice', 'resolve_first', 'lan_enabled', 'webdav_auto_enabled', 'invalid_device', 'busy', 'disconnect_first'])
 const errorCode = (error: unknown) => error instanceof Error && errorCodes.has(error.message) ? error.message : 'operation_failed'
 
 export default () => {
@@ -36,7 +36,10 @@ export default () => {
   }
   const journal: CloudJournal = store.get<CloudJournal>('journal') ?? { base: null, pending: null, lastSync: 0 }
   const reset = () => { Object.assign(journal, { base: null, pending: null, lastSync: 0 }); store.set('journal', journal); engine.conflict = null; engine.history = [] }
-  const guard = () => { if (global.lx.appSetting['sync.enable']) throw new Error('lan_enabled') }
+  const guard = () => {
+    if (global.lx.appSetting['sync.enable']) throw new Error('lan_enabled')
+    if (getStore('webdav_sync').get<boolean>('auto') === true) throw new Error('webdav_auto_enabled')
+  }
   let applying = false
   const engine = new CloudEngine({
     transport: drive,
@@ -128,7 +131,7 @@ export default () => {
     }
   }
   const autoSync = () => {
-    if (state.auto && drive.connected && !state.busy && !engine.conflict) void run({ action: 'sync' })
+    if (state.auto && drive.connected && !state.busy && !engine.conflict && !global.lx.appSetting['sync.enable'] && getStore('webdav_sync').get<boolean>('auto') !== true) void run({ action: 'sync' })
   }
   const schedule = () => {
     if (!state.auto || applying) return

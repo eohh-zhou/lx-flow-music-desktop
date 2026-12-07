@@ -1,5 +1,15 @@
 # lx-music-desktop change log
 
+## [3.5.1](https://github.com/eohh-zhou/lx-flow-music-desktop/compare/v3.5.0...v3.5.1) - 2026-12-07
+
+### WebDAV 云端同步（坚果云 / 标准 WebDAV）
+
+- 在「设置 → 数据同步」新增 **WebDAV 云端同步**，支持坚果云、InfiniCLOUD、NAS 等标准 WebDAV 服务，免建云项目、国内可直连，并内置坚果云一键地址预设与三步配置引导。
+- 与手机版共用 `/LX_Music/playlists.json` 同步在线歌单与收藏；桌面端写回时原样保留手机端 `playHistory` / `downloadTasks` / `tempList` 字段，电脑端之间同时同步不喜欢记录，手机端上传不含不喜欢列表时自动保留电脑本机不喜欢记录。
+- 支持测试连接、双向智能同步、强制上传/下载与自动同步（变更防抖 10 秒、每 5 分钟检查，无变更跳过上传节省坚果云月流量）。
+- 首次同步遇到不同数据或两端同时修改时暂停自动同步并展示本机与云端对比选择；覆盖本机前自动保存本地安全备份，原子事务替换同时保留本机本地音频与临时播放列表。
+- WebDAV 应用密码经系统安全存储加密保存，不写入普通设置备份；自动同步与局域网同步、Google Drive 自动同步互斥保护；设置搜索支持检索「WebDAV」与「坚果云」。
+
 ## [3.5.0](https://github.com/eohh-zhou/lx-flow-music-desktop/compare/v3.4.0...v3.5.0) - 2026-12-06
 
 ### 为你推荐体验升级

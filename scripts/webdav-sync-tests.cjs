@@ -1,0 +1,596 @@
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+const http = require('node:http')
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { DatabaseSync } = require('node:sqlite')
+const ts = require('typescript')
+
+const root = path.resolve(__dirname, '..')
+const plain = value => JSON.parse(JSON.stringify(value))
+
+function loader(mocks = {}, extraGlobals = {}) {
+  const cache = new Map()
+  const load = file => {
+    file = path.resolve(root, file)
+    if (Object.hasOwn(mocks, file)) return mocks[file]
+    if (cache.has(file)) return cache.get(file).exports
+    const module = { exports: {} }
+    cache.set(file, module)
+    const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+      compilerOptions: {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.CommonJS,
+        esModuleInterop: true,
+      },
+    }).outputText
+    vm.runInNewContext(code, {
+      module,
+      exports: module.exports,
+      Buffer,
+      console,
+      process,
+      URL,
+      URLSearchParams,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      ...extraGlobals,
+      require(name) {
+        if (Object.hasOwn(mocks, name)) return mocks[name]
+        if (name.startsWith('node:')) return require(name)
+        let target = name.startsWith('@common/')
+          ? path.join(root, 'src/common', name.slice(8))
+          : name.startsWith('@main/')
+            ? path.join(root, 'src/main', name.slice(6))
+            : name.startsWith('.')
+              ? path.resolve(path.dirname(file), name)
+              : null
+        if (!target) throw new Error('Unexpected dependency: ' + name)
+        if (Object.hasOwn(mocks, target)) return mocks[target]
+        if (fs.existsSync(target + '.ts')) target += '.ts'
+        else if (fs.existsSync(path.join(target, 'index.ts'))) target = path.join(target, 'index.ts')
+        return load(target)
+      },
+    }, { filename: file })
+    return module.exports
+  }
+  return load
+}
+
+const load = loader()
+const utils = load('src/common/utils/webdavSync.ts')
+const engineMod = load('src/main/modules/webdavSync/engine.ts')
+
+const makeSong = (id = '1', extraMeta = {}) => ({
+  id: 'tx_' + id,
+  source: 'tx',
+  name: '曲 ' + id,
+  singer: '歌手 ' + id,
+  interval: '03:20',
+  meta: {
+    songId: id,
+    albumName: '专辑 ' + id,
+    strMediaMid: id,
+    qualitys: [{ type: '128k', size: '3.2MB' }],
+    _qualitys: { '128k': { size: '3.2MB' } },
+    ...extraMeta,
+  },
+})
+
+const makeSnapshot = (id = '1', dislike = '') => ({
+  lists: utils.normalizeWebDAVLists({
+    defaultList: [makeSong(id)],
+    loveList: [],
+    userList: [{ id: 'pl_' + id, name: '歌单 ' + id, locationUpdateTime: null, list: [makeSong(id + '_u')] }],
+  }),
+  dislike: utils.normalizeDislikeRules(dislike),
+})
+
+function createMemoryTransport() {
+  const files = new Map()
+  return {
+    files,
+    writes: 0,
+    reads: 0,
+    async testConnection() {},
+    async readPlaylists(syncPath) {
+      this.reads++
+      const key = utils.getWebDAVPlaylistsPath(syncPath)
+      if (!files.has(key)) return null
+      return utils.parseWebDAVPlaylistsFile(files.get(key))
+    },
+    async writePlaylists(syncPath, content) {
+      this.writes++
+      files.set(utils.getWebDAVPlaylistsPath(syncPath), content)
+    },
+  }
+}
+
+function createHarness(transport, initial = makeSnapshot(), clockStart = 1700000000000) {
+  let now = clockStart
+  const h = {
+    value: plain(initial),
+    backups: [],
+    journal: { baseListsHash: '', baseDislikeHash: '', remoteLastModified: 0, lastSync: 0, extras: {} },
+    blocked: false,
+    tick(ms = 1000) { now += ms },
+  }
+  h.engine = new engineMod.WebDAVEngine({
+    transport,
+    journal: h.journal,
+    persist: next => { h.saved = plain(next) },
+    syncPath: () => '/LX_Music/',
+    local: async() => plain(h.value),
+    apply: async(next, expectedHash) => {
+      if (engineMod.hashWebDAVSnapshot(h.value) != expectedHash) throw new Error('local_changed')
+      h.value = {
+        lists: plain(next.lists),
+        dislike: typeof next.dislike == 'string' ? next.dislike : h.value.dislike,
+      }
+    },
+    backup: current => { h.backups.push(plain(current)) },
+    guard: () => { if (h.blocked) throw new Error('lan_enabled') },
+    now: () => now,
+  })
+  return h
+}
+
+test('WebDAV URL and sync path normalization handles Nutstore, Chinese folders and rejects unsafe inputs', () => {
+  assert.equal(utils.normalizeWebDAVUrl('https://dav.jianguoyun.com/dav'), 'https://dav.jianguoyun.com/dav/')
+  assert.equal(utils.normalizeWebDAVUrl('http://192.168.1.10:5005/webdav/'), 'http://192.168.1.10:5005/webdav/')
+  for (const bad of ['', 'ftp://example.com/dav', 'https://user:pass@dav.jianguoyun.com/dav/', 'https://dav.jianguoyun.com/dav/?a=1', 'https://dav.jianguoyun.com/dav/#x']) {
+    assert.throws(() => utils.normalizeWebDAVUrl(bad), /invalid_url/)
+  }
+  assert.equal(utils.normalizeWebDAVPath(''), '/LX_Music/')
+  assert.equal(utils.normalizeWebDAVPath('LX_Music'), '/LX_Music/')
+  assert.equal(utils.normalizeWebDAVPath('\\音乐\\同步'), '/音乐/同步/')
+  assert.equal(utils.getWebDAVPlaylistsPath('/LX_Music/'), '/LX_Music/playlists.json')
+  assert.equal(
+    utils.buildWebDAVTargetUrl('https://dav.jianguoyun.com/dav', '/音乐 同步/playlists.json'),
+    'https://dav.jianguoyun.com/dav/%E9%9F%B3%E4%B9%90%20%E5%90%8C%E6%AD%A5/playlists.json',
+  )
+  assert.throws(() => utils.normalizeWebDAVPath('/LX_Music/../secret'), /invalid_path/)
+})
+
+test('Mobile playlists.json interoperability skips device-local items, deduplicates tracks and preserves mobile extras', () => {
+  const mobilePayload = JSON.stringify({
+    version: '2',
+    lastModified: 1700001234567,
+    data: {
+      defaultList: [
+        makeSong('m1', { picUrl: 'https://private.example/cover.jpg' }),
+        makeSong('m1'), // duplicate id from mobile should be deduplicated
+        { id: 'local_1', source: 'local', name: 'Local', singer: 'Me', meta: { filePath: '/storage/emulated/0/a.mp3' } },
+      ],
+      loveList: [],
+      userList: [
+        { id: 'u1', name: '手机歌单', locationUpdateTime: 99, list: [makeSong('m2')] },
+      ],
+      tempList: [{ id: 'temp_1', name: 'Temp' }],
+    },
+    playHistory: [{ id: 'tx_m1', playedAt: 1700001000000 }],
+    downloadTasks: [{ id: 'dl_1', createdAt: 1700001000000 }],
+  })
+
+  const parsed = utils.parseWebDAVPlaylistsFile(mobilePayload)
+  assert.equal(parsed.lastModified, 1700001234567)
+  assert.equal(parsed.data.dislike, undefined)
+  assert.equal(parsed.data.lists.defaultList.length, 1)
+  assert.equal(parsed.data.lists.defaultList[0].id, 'tx_m1')
+  assert.equal(parsed.data.lists.defaultList[0].meta.picUrl, undefined)
+  assert.equal(parsed.extras.playHistory.length, 1)
+  assert.equal(parsed.extras.downloadTasks.length, 1)
+  assert.equal(parsed.extras.tempList.length, 1)
+
+  const roundTrip = JSON.parse(utils.serializeWebDAVPlaylistsFile({ lists: parsed.data.lists, dislike: 'bad@singer' }, 1700009999999, parsed.extras))
+  assert.equal(roundTrip.version, '2')
+  assert.equal(roundTrip.lastModified, 1700009999999)
+  assert.equal(roundTrip.playHistory[0].id, 'tx_m1')
+  assert.equal(roundTrip.downloadTasks[0].id, 'dl_1')
+  assert.equal(roundTrip.data.tempList[0].id, 'temp_1')
+  assert.equal(roundTrip.dislike, 'bad@singer')
+})
+
+test('WebDAVClient works end-to-end against a real HTTP WebDAV server and maps Nutstore status codes safely', async() => {
+  const dirs = new Set(['/dav', '/dav/'])
+  const files = new Map()
+  let forceStatus = 0
+  let depthZeroReject = true
+  const requests = []
+
+  const server = http.createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, depth: req.headers.depth })
+    const expectedAuth = 'Basic ' + Buffer.from('user@example.com:app-secret-123', 'utf8').toString('base64')
+    if (req.headers.authorization != expectedAuth) {
+      res.writeHead(401)
+      res.end('Unauthorized')
+      return
+    }
+    if (forceStatus) {
+      const code = forceStatus
+      forceStatus = 0
+      res.writeHead(code)
+      res.end('Forced error')
+      return
+    }
+    const urlPath = decodeURIComponent(req.url)
+    const chunks = []
+    req.on('data', c => chunks.push(c))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8')
+      if (req.method == 'PROPFIND') {
+        if (urlPath == '/dav/' && req.headers.depth == '0' && depthZeroReject) {
+          depthZeroReject = false
+          res.writeHead(400)
+          res.end('Depth 0 not supported')
+          return
+        }
+        if (dirs.has(urlPath) || dirs.has(urlPath.replace(/\/$/, ''))) {
+          res.writeHead(207, { 'Content-Type': 'application/xml' })
+          res.end('<multistatus/>')
+        } else {
+          res.writeHead(404)
+          res.end('Not Found')
+        }
+        return
+      }
+      if (req.method == 'MKCOL') {
+        const clean = urlPath.replace(/\/$/, '')
+        if (dirs.has(clean)) {
+          res.writeHead(405)
+          res.end('Exists')
+        } else {
+          dirs.add(clean)
+          dirs.add(clean + '/')
+          res.writeHead(201)
+          res.end('Created')
+        }
+        return
+      }
+      if (req.method == 'PUT') {
+        files.set(urlPath, body)
+        res.writeHead(201)
+        res.end('Created')
+        return
+      }
+      if (req.method == 'GET') {
+        if (!files.has(urlPath)) {
+          res.writeHead(404)
+          res.end('Not Found')
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(files.get(urlPath))
+        return
+      }
+      res.writeHead(405)
+      res.end()
+    })
+  })
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  const baseUrl = `http://127.0.0.1:${port}/dav/`
+
+  try {
+    const clientMod = loader({ electron: { net: { fetch } } })('src/main/modules/webdavSync/client.ts')
+    let creds = { url: baseUrl, username: 'user@example.com', password: 'app-secret-123' }
+    const client = new clientMod.WebDAVClient(() => creds)
+
+    // Depth 0 -> 400 fallback to Depth 1 -> 207
+    await client.testConnection()
+    assert.ok(requests.some(r => r.method == 'PROPFIND' && r.depth == '1'))
+
+    // Read missing file returns null
+    assert.equal(await client.readPlaylists('/LX_Music/子目录/'), null)
+
+    // Write creates nested directories and persists JSON
+    const snap = makeSnapshot('web')
+    await client.writePlaylists('/LX_Music/子目录/', utils.serializeWebDAVPlaylistsFile(snap, 1700005000000))
+    assert.ok(dirs.has('/dav/LX_Music'))
+    assert.ok(dirs.has('/dav/LX_Music/子目录'))
+
+    const loaded = await client.readPlaylists('/LX_Music/子目录/')
+    assert.equal(loaded.data.lists.defaultList[0].id, 'tx_web')
+
+    // Error status code mapping
+    for (const [status, expected] of [[403, /forbidden/], [423, /locked/], [503, /rate_limit/], [507, /quota_exceeded/]]) {
+      forceStatus = status
+      await assert.rejects(client.testConnection(), expected)
+    }
+
+    // Wrong password -> auth_failed
+    creds = { url: baseUrl, username: 'user@example.com', password: 'wrong' }
+    await assert.rejects(client.testConnection(), /auth_failed/)
+
+    // Oversized response rejected without leaking auth
+    const limited = loader({
+      electron: {
+        net: {
+          fetch: async() => new Response('x'.repeat(64), { status: 200 }),
+        },
+      },
+    })('src/main/modules/webdavSync/client.ts')
+    await assert.rejects(limited.webdavRequest('https://dav.jianguoyun.com/dav/', {}, 16), /too_large/)
+
+    const leakCheck = loader({
+      electron: {
+        net: {
+          fetch: async() => { throw new Error('Authorization: Basic secret-password') },
+        },
+      },
+    })('src/main/modules/webdavSync/client.ts')
+    await assert.rejects(leakCheck.webdavRequest('https://dav.jianguoyun.com/dav/'), error => error.message == 'network')
+  } finally {
+    server.close()
+  }
+})
+
+test('WebDAVEngine protects first sync, skips unchanged uploads, syncs mobile updates without erasing desktop dislikes, and resolves conflicts', async() => {
+  const transport = createMemoryTransport()
+  const desktopA = createHarness(transport, makeSnapshot('1', 'bad@artist'))
+
+  // Empty remote -> upload directly
+  await desktopA.engine.sync()
+  assert.equal(transport.writes, 1)
+  assert.equal(desktopA.engine.lastAction, 'uploaded')
+
+  // Unchanged content -> skip upload (saves Nutstore monthly quota)
+  await desktopA.engine.sync()
+  assert.equal(transport.writes, 1)
+  assert.equal(desktopA.engine.lastAction, 'up_to_date')
+
+  // First sync on another device with different local lists -> conflict prompt
+  const desktopB = createHarness(transport, makeSnapshot('2', 'other@artist'))
+  await desktopB.engine.sync()
+  assert.equal(desktopB.engine.conflict.reason, 'first_sync')
+  assert.equal(desktopB.value.lists.defaultList[0].id, 'tx_2')
+
+  // Resolve by choosing remote -> backs up local and applies remote
+  await desktopB.engine.resolve(desktopB.engine.conflict.token, 'remote')
+  assert.equal(desktopB.backups.length, 1)
+  assert.equal(desktopB.value.lists.defaultList[0].id, 'tx_1')
+  assert.equal(desktopB.value.dislike, 'bad@artist')
+
+  // Simulate mobile uploading updated playlists WITHOUT dislike field but WITH playHistory
+  const mobileLists = makeSnapshot('mobile').lists
+  transport.files.set('/LX_Music/playlists.json', JSON.stringify({
+    version: '2',
+    lastModified: 1700009999999,
+    data: mobileLists,
+    playHistory: [{ id: 'tx_mobile', playedAt: 1700009999000 }],
+  }))
+
+  // Desktop A hasn't changed locally -> auto-downloads mobile lists and KEEPS desktop dislike rules
+  await desktopA.engine.sync()
+  assert.equal(desktopA.engine.lastAction, 'downloaded')
+  assert.equal(desktopA.value.lists.defaultList[0].id, 'tx_mobile')
+  assert.equal(desktopA.value.dislike, 'bad@artist')
+
+  // Desktop A now edits playlists -> uploads with monotonically increasing lastModified and preserved mobile playHistory
+  desktopA.value.lists = makeSnapshot('desktop_after_mobile').lists
+  await desktopA.engine.sync()
+  assert.equal(desktopA.engine.lastAction, 'uploaded')
+  const rawAfter = JSON.parse(transport.files.get('/LX_Music/playlists.json'))
+  assert.ok(rawAfter.lastModified > 1700009999999)
+  assert.equal(rawAfter.playHistory[0].id, 'tx_mobile')
+
+  // Both sides change -> conflict; stale token rejected
+  desktopA.value.lists = makeSnapshot('local_conflict').lists
+  transport.files.set('/LX_Music/playlists.json', JSON.stringify({
+    version: '2',
+    lastModified: rawAfter.lastModified + 5000,
+    data: makeSnapshot('remote_conflict').lists,
+  }))
+  await desktopA.engine.sync()
+  assert.equal(desktopA.engine.conflict.reason, 'both_changed')
+  const oldToken = desktopA.engine.conflict.token
+  desktopA.value.lists = makeSnapshot('edited_during_prompt').lists
+  await assert.rejects(desktopA.engine.resolve(oldToken, 'local'), /conflict_changed/)
+  await desktopA.engine.resolve(desktopA.engine.conflict.token, 'local')
+  assert.equal(desktopA.engine.conflict, null)
+  assert.equal(JSON.parse(transport.files.get('/LX_Music/playlists.json')).data.defaultList[0].id, 'tx_edited_during_prompt')
+})
+
+test('Real SQLite webdavSyncApply preserves local tracks, temp queue and desktop dislikes when remote omits dislikes, and rolls back on concurrent edits', () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`
+    CREATE TABLE my_list (id TEXT NOT NULL, name TEXT NOT NULL, source TEXT, sourceListId TEXT, position INTEGER NOT NULL, locationUpdateTime INTEGER);
+    CREATE TABLE my_list_music_info (id TEXT NOT NULL, listId TEXT NOT NULL, name TEXT NOT NULL, singer TEXT NOT NULL, source TEXT NOT NULL, "interval" TEXT, meta TEXT NOT NULL, "order" INTEGER NOT NULL);
+    CREATE TABLE dislike_list (type TEXT NOT NULL, content TEXT NOT NULL);
+  `)
+  const wrapper = {
+    prepare: sql => db.prepare(sql),
+    transaction: fn => (...args) => {
+      db.exec('BEGIN')
+      try {
+        const result = fn(...args)
+        db.exec('COMMIT')
+        return result
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    },
+  }
+  const localTrack = { id: 'local_file', source: 'local', name: '本地歌曲', singer: '本地', interval: '02:00', meta: { filePath: 'D:/a.mp3' } }
+  const tempTrack = makeSong('temp')
+  const insertMusic = db.prepare('INSERT INTO my_list_music_info VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+  db.prepare('INSERT INTO my_list VALUES (?, ?, ?, ?, ?, ?)').run('only_local', '本地歌单', null, null, 0, null)
+  insertMusic.run('tx_old', 'default', '旧歌', '歌手', 'tx', '03:00', JSON.stringify(makeSong('old').meta), 0)
+  insertMusic.run(localTrack.id, 'default', localTrack.name, localTrack.singer, localTrack.source, localTrack.interval, JSON.stringify(localTrack.meta), 1)
+  insertMusic.run(localTrack.id, 'only_local', localTrack.name, localTrack.singer, localTrack.source, localTrack.interval, JSON.stringify(localTrack.meta), 0)
+  insertMusic.run(tempTrack.id, 'temp', tempTrack.name, tempTrack.singer, tempTrack.source, tempTrack.interval, JSON.stringify(tempTrack.meta), 0)
+  db.prepare("INSERT INTO dislike_list VALUES ('music', ?)").run('keep_me@artist')
+
+  const dbMod = loader({
+    [path.resolve(root, 'src/main/worker/dbService/db.ts')]: { getDB: () => wrapper },
+    [path.resolve(root, 'src/main/worker/dbService/modules/list/index.ts')]: {
+      getAllUserList: () => db.prepare('SELECT id, name, source, sourceListId, locationUpdateTime FROM my_list ORDER BY position ASC').all(),
+      getListMusics: id => db.prepare('SELECT id, name, singer, source, "interval", meta FROM my_list_music_info WHERE listId = ? ORDER BY "order" ASC').all(id).map(r => ({ ...r, meta: JSON.parse(r.meta) })),
+      invalidateListCache: () => {},
+    },
+    [path.resolve(root, 'src/main/worker/dbService/modules/list/dbHelper.ts')]: {
+      overwriteListData: (lists, musics) => {
+        db.prepare('DELETE FROM my_list').run()
+        db.prepare('DELETE FROM my_list_music_info').run()
+        const il = db.prepare('INSERT INTO my_list VALUES (?, ?, ?, ?, ?, ?)')
+        for (const l of lists) il.run(l.id, l.name, l.source ?? null, l.sourceListId ?? null, l.position, l.locationUpdateTime ?? null)
+        const im = db.prepare('INSERT INTO my_list_music_info VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        for (const m of musics) im.run(m.id, m.listId, m.name, m.singer, m.source, m.interval ?? null, m.meta, m.order)
+      },
+    },
+    [path.resolve(root, 'src/main/worker/dbService/modules/dislike_list/index.ts')]: {
+      getDislikeListInfo: () => ({ rules: db.prepare("SELECT content FROM dislike_list WHERE type = 'music'").all().map(r => r.content).join('\n') }),
+    },
+  })('src/main/worker/dbService/modules/cloudSync/index.ts')
+
+  const initial = dbMod.webdavSyncRead()
+  const initialHash = engineMod.hashWebDAVSnapshot(initial)
+
+  // Apply remote mobile payload (no dislike field)
+  const mobileNext = { lists: makeSnapshot('from_mobile').lists }
+  const applied = dbMod.webdavSyncApply(mobileNext, initialHash)
+  assert.equal(applied.dislikeUpdated, false)
+  assert.equal(applied.dislike, 'keep_me@artist')
+  assert.equal(applied.lists.defaultList.map(t => t.id).join(','), 'tx_from_mobile,local_file')
+  assert.ok(applied.lists.userList.some(l => l.id == 'only_local'))
+  assert.equal(db.prepare("SELECT id FROM my_list_music_info WHERE listId = 'temp'").get().id, 'tx_temp')
+  assert.equal(db.prepare("SELECT content FROM dislike_list WHERE type = 'music'").get().content, 'keep_me@artist')
+
+  // Stale expectedHash must throw local_changed without mutating DB
+  assert.throws(() => dbMod.webdavSyncApply({ lists: makeSnapshot('stale').lists, dislike: 'new@x' }, initialHash), /local_changed/)
+  assert.equal(db.prepare("SELECT content FROM dislike_list WHERE type = 'music'").get().content, 'keep_me@artist')
+
+  // Fresh hash with desktop dislike updates dislike_list atomically
+  const freshHash = engineMod.hashWebDAVSnapshot(dbMod.webdavSyncRead())
+  const appliedDesktop = dbMod.webdavSyncApply({ lists: makeSnapshot('from_desktop').lists, dislike: 'updated@artist' }, freshHash)
+  assert.equal(appliedDesktop.dislikeUpdated, true)
+  assert.equal(db.prepare("SELECT content FROM dislike_list WHERE type = 'music'").get().content, 'updated@artist')
+})
+
+test('WebDAV IPC module encrypts password via safeStorage, never leaks plaintext, and enforces sync mutual exclusion', async() => {
+  const stores = {
+    webdav_sync: new Map(),
+    cloud_sync: new Map(),
+  }
+  const makeStore = name => ({
+    get: key => stores[name].get(key),
+    set: (key, val) => stores[name].set(key, val),
+  })
+  let handler = null
+  const appSetting = { 'sync.enable': false }
+  const listeners = { list: [], dislike: [] }
+  const fakeGlobal = {
+    lxDataPath: path.join(root, '.tmp-webdav-test-unused'),
+    lx: {
+      appSetting,
+      worker: {
+        dbService: {
+          webdavSyncRead: async() => makeSnapshot('1'),
+          webdavSyncApply: async data => ({ lists: data.lists, dislike: data.dislike ?? '', dislikeUpdated: false }),
+        },
+      },
+      event_list: { on: (_, fn) => listeners.list.push(fn), notifyCloudListReplace: () => {} },
+      event_dislike: { on: (_, fn) => listeners.dislike.push(fn), notifyCloudDislikeReplace: () => {} },
+    },
+  }
+
+  const indexMod = loader({
+    electron: {
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        getSelectedStorageBackend: () => 'dpapi',
+        encryptString: text => Buffer.from('enc:' + text, 'utf8'),
+        decryptString: buf => {
+          const s = buf.toString('utf8')
+          if (!s.startsWith('enc:')) throw new Error('bad')
+          return s.slice(4)
+        },
+      },
+      net: { fetch: async() => new Response('', { status: 207 }) },
+    },
+    [path.resolve(root, 'src/common/mainIpc.ts')]: {
+      mainHandle: (_name, fn) => { handler = fn },
+    },
+    [path.resolve(root, 'src/main/utils/store.ts')]: {
+      __esModule: true,
+      default: name => makeStore(name),
+    },
+  }, { global: fakeGlobal })('src/main/modules/webdavSync/index.ts')
+
+  indexMod.default()
+  assert.ok(handler)
+
+  // Save credentials with Nutstore URL
+  const configured = await handler({
+    params: {
+      action: 'configure',
+      config: {
+        url: 'https://dav.jianguoyun.com/dav',
+        username: 'me@example.com',
+        password: 'nutstore-app-password',
+        path: '/LX_Music/',
+        auto: false,
+      },
+    },
+  })
+  assert.equal(configured.ok, true)
+  assert.equal(configured.status.configured, true)
+  assert.equal(configured.status.hasPassword, true)
+  assert.equal(configured.status.url, 'https://dav.jianguoyun.com/dav/')
+  assert.doesNotMatch(JSON.stringify(configured.status), /nutstore-app-password/)
+  assert.doesNotMatch(String(stores.webdav_sync.get('passwordVault')), /nutstore-app-password/)
+
+  // Leaving password blank preserves encrypted password
+  const kept = await handler({
+    params: {
+      action: 'configure',
+      config: {
+        url: 'https://dav.jianguoyun.com/dav/',
+        username: 'me@example.com',
+        path: '/LX_Music/',
+        auto: true,
+      },
+    },
+  })
+  assert.equal(kept.ok, true)
+  assert.equal(kept.status.hasPassword, true)
+  assert.equal(kept.status.auto, true)
+
+  // Mutual exclusion with LAN sync
+  appSetting['sync.enable'] = true
+  const lanBlocked = await handler({ params: { action: 'sync' } })
+  assert.equal(lanBlocked.ok, false)
+  assert.equal(lanBlocked.error, 'lan_enabled')
+  appSetting['sync.enable'] = false
+
+  // Mutual exclusion with Google Drive auto-sync
+  stores.cloud_sync.set('auto', true)
+  const googleBlocked = await handler({ params: { action: 'sync' } })
+  assert.equal(googleBlocked.ok, false)
+  assert.equal(googleBlocked.error, 'google_auto_enabled')
+  stores.cloud_sync.set('auto', false)
+
+  // Clear password disables configured & auto
+  const cleared = await handler({
+    params: {
+      action: 'configure',
+      config: {
+        url: 'https://dav.jianguoyun.com/dav/',
+        username: 'me@example.com',
+        clearPassword: true,
+        path: '/LX_Music/',
+        auto: false,
+      },
+    },
+  })
+  assert.equal(cleared.ok, true)
+  assert.equal(cleared.status.hasPassword, false)
+  assert.equal(cleared.status.configured, false)
+  assert.equal(cleared.status.auto, false)
+})

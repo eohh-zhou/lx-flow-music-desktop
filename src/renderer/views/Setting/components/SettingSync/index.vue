@@ -1,5 +1,6 @@
 <template lang="pug">
 dt#sync {{ $t('setting__sync') }}
+WebDAV
 GoogleDrive
 dt#sync_lan
   | {{ $t('cloud__lan') }}
@@ -27,11 +28,13 @@ import { openUrl } from '@common/utils/electron'
 import { appSetting, updateSetting } from '@renderer/store/setting'
 import SyncServer from './SyncServer.vue'
 import SyncClient from './SyncClient.vue'
+import WebDAV from './WebDAV.vue'
 import GoogleDrive from './GoogleDrive.vue'
 
 export default {
   name: 'SettingSync',
   components: {
+    WebDAV,
     GoogleDrive,
     SyncServer,
     SyncClient,

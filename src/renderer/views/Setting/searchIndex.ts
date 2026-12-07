@@ -120,6 +120,7 @@ const settingItems: Record<SettingCategory, Array<[string, MessageKey, string?]>
     ['hot_key_global_title', 'setting__hot_key_global_title', '后台 背景 全局 全域 shortcut hotkey global'],
   ],
   SettingSync: [
+    ['sync_webdav', 'webdav__title', 'WebDAV 坚果云 堅果雲 网盘 網盤 云端 雲端 同步 手机 手機 nutstore jianguoyun'],
     ['sync_google_drive', 'cloud__title', 'Google Drive 云端 网盘 谷歌 同步 手機 手机 cloud sync'],
     ['sync_google_history', 'cloud__history', '历史版本 恢复 衝突 冲突 history restore conflict'],
     ['setting_sync_enable', 'setting__sync_enable'],

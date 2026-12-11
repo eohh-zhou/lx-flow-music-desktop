@@ -7,13 +7,14 @@
   <a href="https://github.com/eohh-zhou/lx-flow-music-desktop/actions/workflows/release.yml"><img src="https://github.com/eohh-zhou/lx-flow-music-desktop/actions/workflows/release.yml/badge.svg" alt="Build status"></a>
 </p>
 
-<p align="center">基于 LX Music Desktop 的个人使用修改版，当前最新版本为 3.5.1。支持 LX个性化推荐、AI推荐、Bilibili 音乐、缓存策略与 WebDAV / Google Drive 云端同步，以及企鹅音乐与网易云音乐的账号推荐、播放记录同步和歌单联动。</p>
+<p align="center">基于 LX Music Desktop 的个人使用修改版，当前最新版本为 3.5.2。支持 LX个性化推荐、AI推荐、Bilibili 音乐、缓存策略与 WebDAV / Google Drive 云端同步，以及企鹅音乐与网易云音乐的账号推荐、播放记录同步和歌单联动。</p>
 
-## v3.5.1 更新亮点
+## v3.5.2 更新亮点
 
+- **酷我源跨平台串歌防错兜底**：自动检测第三方自定义音源将酷我曲目误映射到 QQ 音乐域名导致的串歌返回，优先尝试 `flac24bit` 真通道或安全回退跨平台换源；同时修复换源算法中空歌手名导致的误匹配。
 - **WebDAV 云端同步（坚果云免建项目直连）**：在「设置 → 数据同步」接入标准 WebDAV 同步，内置坚果云一键模板与配置引导，与手机版 `/LX_Music/playlists.json` 无缝互通；支持双向自动同步、首次/冲突安全选择、覆盖前本机自动备份与系统加密存储密码。
 
-查看[完整更新公告](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.5.1)、[缓存管理说明](doc/cache.md)及[Google Drive 同步说明](doc/cloud-sync.md)。
+查看[完整更新公告](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.5.2)、[缓存管理说明](doc/cache.md)及[Google Drive 同步说明](doc/cloud-sync.md)。
 
 ## 个人使用版说明
 
@@ -81,12 +82,12 @@
 
 ## 下载与更新
 
-请从 [GitHub Releases](https://github.com/eohh-zhou/lx-flow-music-desktop/releases) 下载 Windows x64 版本。当前发布版本：[v3.5.1](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.5.1)。
+请从 [GitHub Releases](https://github.com/eohh-zhou/lx-flow-music-desktop/releases) 下载 Windows x64 版本。当前发布版本：[v3.5.2](https://github.com/eohh-zhou/lx-flow-music-desktop/releases/tag/v3.5.2)。
 
 | 包类型 | 文件名示例 | 适用场景 |
 | --- | --- | --- |
-| Setup 安装版 | `LXFlowMusic-v3.5.1-x64-Setup.exe` | 推荐。安装后可在软件内完成后续更新。 |
-| 绿色免安装版 | `LXFlowMusic-v3.5.1-win_x64-green.7z` | 解压后直接运行 `LXFlowMusic.exe`。不支持自动安装更新。 |
+| Setup 安装版 | `LXFlowMusic-v3.5.2-x64-Setup.exe` | 推荐。安装后可在软件内完成后续更新。 |
+| 绿色免安装版 | `LXFlowMusic-v3.5.2-win_x64-green.7z` | 解压后直接运行 `LXFlowMusic.exe`。不支持自动安装更新。 |
 
 从绿色版迁移到支持自动更新的版本时，只需安装一次 Setup 安装版。
 

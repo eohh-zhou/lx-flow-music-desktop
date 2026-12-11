@@ -11,6 +11,7 @@ import { appSetting } from '@renderer/store/setting'
 import { langS2T, toNewMusicInfo, toOldMusicInfo } from '@renderer/utils'
 import { requestMsg } from '@renderer/utils/message'
 import { apis } from '@renderer/utils/musicSdk/api-source'
+import { isSuspiciousCrossPlatformAudioUrl, pickKuwoRetryQuality } from './sourceGuard'
 
 
 const getOtherSourcePromises = new Map()
@@ -265,7 +266,7 @@ export const getOnlineOtherSourceMusicUrl = async({ musicInfos, quality, onToggl
   if (!musicInfo || !itemQuality) throw new Error(window.i18n.t('toggle_source_failed'))
 
   const cachedUrl = await getStoreMusicUrl(musicInfo, itemQuality)
-  if (cachedUrl && !isRefresh) return { url: cachedUrl, musicInfo, quality: itemQuality, isFromCache: true }
+  if (cachedUrl && !isRefresh && !isSuspiciousCrossPlatformAudioUrl(musicInfo.source, cachedUrl)) return { url: cachedUrl, musicInfo, quality: itemQuality, isFromCache: true }
 
   let reqPromise
   try {
@@ -275,7 +276,17 @@ export const getOnlineOtherSourceMusicUrl = async({ musicInfos, quality, onToggl
   }
   // retryedSource.includes(musicInfo.source)
   // eslint-disable-next-line @typescript-eslint/promise-function-async
-  return reqPromise.then(({ url, type }: { url: string, type: LX.Quality }) => {
+  return reqPromise.then(async({ url, type }: { url: string, type: LX.Quality }) => {
+    if (isSuspiciousCrossPlatformAudioUrl(musicInfo.source, url)) {
+      const retryQuality = pickKuwoRetryQuality(type, musicInfo.meta._qualitys, qualityList.value[musicInfo.source])
+      if (retryQuality) {
+        const retryRes = await musicSdk[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), retryQuality).promise
+        if (!isSuspiciousCrossPlatformAudioUrl(musicInfo.source, retryRes.url)) {
+          return { musicInfo, url: retryRes.url, quality: retryRes.type, isFromCache: false }
+        }
+      }
+      throw new Error('酷我音源返回跨平台串歌链接，正在尝试其他音源')
+    }
     return { musicInfo, url, quality: type, isFromCache: false }
     // eslint-disable-next-line @typescript-eslint/promise-function-async
   }).catch((err: any) => {
@@ -310,7 +321,17 @@ export const handleGetOnlineMusicUrl = async({ musicInfo, quality, onToggleSourc
   } catch (err: any) {
     reqPromise = Promise.reject(err)
   }
-  return reqPromise.then(({ url, type }: { url: string, type: LX.Quality }) => {
+  return reqPromise.then(async({ url, type }: { url: string, type: LX.Quality }) => {
+    if (isSuspiciousCrossPlatformAudioUrl(musicInfo.source, url)) {
+      const retryQuality = pickKuwoRetryQuality(type, musicInfo.meta._qualitys, qualityList.value[musicInfo.source])
+      if (retryQuality) {
+        const retryRes = await musicSdk[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), retryQuality).promise
+        if (!isSuspiciousCrossPlatformAudioUrl(musicInfo.source, retryRes.url)) {
+          return { musicInfo, url: retryRes.url, quality: retryRes.type, isFromCache: false }
+        }
+      }
+      throw new Error('酷我音源返回跨平台串歌链接，正在自动换源')
+    }
     return { musicInfo, url, quality: type, isFromCache: false }
   }).catch(async(err: any) => {
     console.log(err)

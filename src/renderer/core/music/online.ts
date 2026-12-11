@@ -14,6 +14,7 @@ import {
   getCachedLyricInfo,
 } from './utils'
 import { getBilibiliLyricInfo } from './bilibili'
+import { isSuspiciousCrossPlatformAudioUrl } from './sourceGuard'
 
 /* export const setMusicUrl = ({ musicInfo, type, url }: {
   musicInfo: LX.Music.MusicInfo
@@ -54,11 +55,11 @@ export const getMusicUrl = async({ musicInfo, quality, isRefresh, allowToggleSou
   // }
   const targetQuality = quality ?? getPlayQuality(appSetting['player.playQuality'], musicInfo)
   const cachedUrl = musicInfo.source == 'bili' ? '' : await getStoreMusicUrl(musicInfo, targetQuality)
-  if (cachedUrl && !isRefresh) return cachedUrl
+  if (cachedUrl && !isRefresh && !isSuspiciousCrossPlatformAudioUrl(musicInfo.source, cachedUrl)) return cachedUrl
 
   return handleGetOnlineMusicUrl({ musicInfo, quality, onToggleSource, isRefresh, allowToggleSource }).then(({ url, quality: targetQuality, musicInfo: targetMusicInfo, isFromCache }) => {
     if (targetMusicInfo.source != 'bili' && targetMusicInfo.id != musicInfo.id && !isFromCache) void saveMusicUrl(targetMusicInfo, targetQuality, url)
-    if (musicInfo.source != 'bili') void saveMusicUrl(musicInfo, targetQuality, url)
+    if (musicInfo.source != 'bili' && !isSuspiciousCrossPlatformAudioUrl(musicInfo.source, url)) void saveMusicUrl(musicInfo, targetQuality, url)
     return url
   })
 }

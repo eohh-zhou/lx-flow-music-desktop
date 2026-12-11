@@ -234,8 +234,10 @@ test('Bilibili prefers the regular HTTPS CDN backup over regional and PCDN edges
 
 test('Bilibili refreshes expiring media addresses without reading or persisting the generic URL cache', async() => {
   let fetched = 0
+  const sourceGuard = load('src/renderer/core/music/sourceGuard.ts')
   const online = load('src/renderer/core/music/online.ts', {
     './bilibili': {},
+    './sourceGuard': sourceGuard,
     '@renderer/store/list/action': {},
     '@renderer/store/setting': { appSetting: { 'player.playQuality': '128k' } },
     '@renderer/utils/ipc': {
@@ -334,7 +336,9 @@ function lyricHarness({ unavailable = [], result = source => [catalogueSong(sour
       return { promise: unavailable.includes(source) ? Promise.reject(new Error('Provider unavailable')) : Promise.resolve({ lyric: '[00:01.00]test lyric', tlyric: '', lxlyric: '', rlyric: '' }) }
     },
   }]))
+  const sourceGuard = load('src/renderer/core/music/sourceGuard.ts')
   const utils = load('src/renderer/core/music/utils.ts', {
+    './sourceGuard': sourceGuard,
     '@renderer/store': {},
     '@renderer/store/utils': {},
     '@renderer/utils/musicSdk': { __esModule: true, default: sdk },
@@ -586,7 +590,9 @@ test('Private content, throttling and malformed responses return actionable erro
 })
 
 test('Built-in Bilibili playback works when custom audio sources have not initialized', async() => {
+  const sourceGuard = load('src/renderer/core/music/sourceGuard.ts')
   const musicUtils = load('src/renderer/core/music/utils.ts', {
+    './sourceGuard': sourceGuard,
     '@renderer/store': { qualityList: { value: { bili: ['128k'] } } },
     '@renderer/store/utils': { assertApiSupport: () => true },
     '@renderer/utils/musicSdk': { __esModule: true, default: { bili: { getMusicUrl: () => ({ promise: Promise.resolve({ url: 'https://cdn.bilivideo.com/audio.m4s', type: '128k' }) }) } } },

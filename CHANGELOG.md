@@ -1,5 +1,12 @@
 # lx-music-desktop change log
 
+## [3.5.2](https://github.com/eohh-zhou/lx-flow-music-desktop/compare/v3.5.1...v3.5.2) - 2026-12-11
+
+### 酷我源跨平台串歌防错兜底与换源匹配修复
+
+- **酷我源跨平台串歌自动拦截与兜底**：当第三方自定义音源将酷我曲目错误映射到 QQ 音乐域名导致播错歌曲时，自动优先重试高音质（`flac24bit`）通道，仍异常则拦截并走跨平台换源兜底，同时保留酷狗等正常曲目零误杀。
+- **修复跨平台换源空歌手名误匹配**：修复 `musicSdk.findMusic` 在搜索结果歌手名为空时因空字符串子串匹配误选错误歌曲的问题。
+
 ## [3.5.1](https://github.com/eohh-zhou/lx-flow-music-desktop/compare/v3.5.0...v3.5.1) - 2026-12-07
 
 ### WebDAV 云端同步（坚果云 / 标准 WebDAV）

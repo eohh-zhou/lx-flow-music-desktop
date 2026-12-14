@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3'
 import { isQualifiedListen, listeningDate, listeningTrackKey } from '@common/types/listening'
 import type { ListeningCheckpoint, ListeningReport, ListeningTotals, ListeningTrack } from '@common/types/listening'
+import type { SyncedDeviceListeningLedger } from '@common/types/webdavSync'
 
 interface Bucket extends ListeningTotals {
   track?: ListeningTrack
@@ -117,4 +118,217 @@ export const archiveListening = (db: Database.Database, startedAt: number, now: 
   const calendar = new Date(now)
   const monthFloor = listeningDate(new Date(calendar.getFullYear(), calendar.getMonth() - 36, 1).getTime()).slice(0, 7)
   db.prepare('DELETE FROM listening_report WHERE (length(period) = 7 AND period < ?) OR (length(period) = 4 AND period < ?)').run(monthFloor, String(calendar.getFullYear() - 10))
+}
+
+const splitSingerNames = (singer: string) =>
+  [...new Set((singer ?? '').split(/[、,，/&]+/).map(name => name.trim()).filter(name => name && !/^(未知歌手|未知艺术家|unknown( artist)?)$/i.test(name)))].slice(0, 8)
+
+const computeStreak = (days: Array<{ date: string, seconds: number }>): number => {
+  let streak = 0
+  let run = 0
+  let last = 0
+  for (const day of days) {
+    if (day.seconds <= 0) continue
+    const time = Date.parse(`${day.date}T00:00:00Z`)
+    run = time - last == 86400000 ? run + 1 : 1
+    streak = Math.max(streak, run)
+    last = time
+  }
+  return streak
+}
+
+/**
+ * Overlay listening records synced from other devices (e.g. mobile phones) onto a
+ * desktop period report without mutating local SQLite rollups.
+ */
+export const mergeReportWithRemoteDevices = (
+  base: ListeningReport,
+  remoteDevices: Record<string, SyncedDeviceListeningLedger>,
+  period: string,
+  now: number,
+): ListeningReport => {
+  const devices = Object.values(remoteDevices || {})
+  if (!devices.length) return base
+
+  const dayMap = new Map<string, number>()
+  for (const d of base.days) {
+    if (d.seconds > 0) dayMap.set(d.date, (dayMap.get(d.date) ?? 0) + d.seconds)
+  }
+
+  const hours = Array.from({ length: 24 }, (_, h) => base.hours?.[h] ?? 0)
+  const sourceMap = new Map<string, number>()
+  for (const s of base.sources) {
+    if (s.seconds > 0) sourceMap.set(s.source, (sourceMap.get(s.source) ?? 0) + s.seconds)
+  }
+
+  const trackMap = new Map<string, ListeningTotals & { track: ListeningTrack }>()
+  for (const item of base.tracks) {
+    trackMap.set(listeningTrackKey(item.track), {
+      seconds: item.seconds,
+      plays: item.plays,
+      completed: item.completed,
+      skipped: item.skipped,
+      track: { ...item.track },
+    })
+  }
+
+  const artistMap = new Map<string, ListeningTotals & { name: string }>()
+  for (const item of base.artists) {
+    artistMap.set(item.name.toLocaleLowerCase(), {
+      seconds: item.seconds,
+      plays: item.plays,
+      completed: item.completed,
+      skipped: item.skipped,
+      name: item.name,
+    })
+  }
+
+  let totalSeconds = base.seconds
+  let totalPlays = base.plays
+  let totalCompleted = base.completed
+  let totalSkipped = base.skipped
+  let firstAt = base.firstAt
+  let lastAt = base.lastAt
+  let addedTracksOutsideBase = 0
+  let hasRemoteContribution = false
+  const prefix = `${period}-`
+
+  for (const dev of devices) {
+    for (const [dateKey, day] of Object.entries(dev.days || {})) {
+      if (!dateKey.startsWith(prefix) || !day) continue
+      const daySec = Number(day.seconds) || 0
+      if (daySec <= 0) continue
+      hasRemoteContribution = true
+      totalSeconds += daySec
+      dayMap.set(dateKey, (dayMap.get(dateKey) ?? 0) + daySec)
+
+      const dayStartTs = Date.parse(`${dateKey}T00:00:00`)
+      if (Number.isFinite(dayStartTs)) {
+        firstAt = firstAt > 0 ? Math.min(firstAt, dayStartTs) : dayStartTs
+        lastAt = Math.max(lastAt, dayStartTs + 86399000)
+      }
+
+      if (Array.isArray(day.hours) && day.hours.length == 24) {
+        for (let h = 0; h < 24; h++) {
+          const hs = Number(day.hours[h]) || 0
+          if (hs > 0) hours[h] += hs
+        }
+      }
+
+      let accountedTrackSeconds = 0
+      for (const t of Object.values(day.tracks || {})) {
+        if (!t) continue
+        const sec = Number(t.seconds) || 0
+        // If an older mobile ledger only tracked seconds without plays, derive qualified plays gently (>= 30s)
+        const plays = Number(t.plays) > 0 ? Math.floor(Number(t.plays)) : sec >= 30 ? Math.max(1, Math.round(sec / 180)) : 0
+        const completed = Number(t.completed) > 0 ? Math.floor(Number(t.completed)) : 0
+        const skipped = Number(t.skipped) > 0 ? Math.floor(Number(t.skipped)) : 0
+        if (sec <= 0 && plays <= 0) continue
+
+        accountedTrackSeconds += sec
+        totalPlays += plays
+        totalCompleted += completed
+        totalSkipped += skipped
+
+        const src = t.source || 'local'
+        if (sec > 0) sourceMap.set(src, (sourceMap.get(src) ?? 0) + sec)
+
+        const trackObj: ListeningTrack = {
+          id: t.id,
+          source: src,
+          name: t.name || '未知歌曲',
+          singer: t.singer || '',
+        }
+        const key = listeningTrackKey(trackObj)
+        const existingTrack = trackMap.get(key)
+        if (existingTrack) {
+          existingTrack.seconds += sec
+          existingTrack.plays += plays
+          existingTrack.completed += completed
+          existingTrack.skipped += skipped
+        } else {
+          if (plays > 0) addedTracksOutsideBase++
+          trackMap.set(key, {
+            seconds: sec,
+            plays,
+            completed,
+            skipped,
+            track: trackObj,
+          })
+        }
+
+        for (const artist of splitSingerNames(trackObj.singer)) {
+          const aKey = artist.toLocaleLowerCase()
+          const existingArtist = artistMap.get(aKey)
+          if (existingArtist) {
+            existingArtist.seconds += sec
+            existingArtist.plays += plays
+            existingArtist.completed += completed
+            existingArtist.skipped += skipped
+          } else {
+            artistMap.set(aKey, {
+              seconds: sec,
+              plays,
+              completed,
+              skipped,
+              name: artist,
+            })
+          }
+        }
+      }
+
+      if (daySec > accountedTrackSeconds) {
+        const unattributed = daySec - accountedTrackSeconds
+        sourceMap.set('local', (sourceMap.get('local') ?? 0) + unattributed)
+      }
+    }
+  }
+
+  if (!hasRemoteContribution) return base
+
+  const days = [...dayMap.entries()]
+    .filter(([, seconds]) => seconds > 0)
+    .map(([date, seconds]) => ({ date, seconds }))
+    .sort((a, b) => a.date.localeCompare(b.date))
+
+  const orderTotals = (a: ListeningTotals & { key: string }, b: ListeningTotals & { key: string }) =>
+    b.plays - a.plays || b.seconds - a.seconds || a.key.localeCompare(b.key)
+
+  const tracks = [...trackMap.entries()]
+    .filter(([, val]) => val.plays > 0)
+    .map(([key, val]) => ({ ...val, key }))
+    .sort(orderTotals)
+    .slice(0, 20)
+    .map(({ key: _k, ...rest }) => rest)
+
+  const artists = [...artistMap.entries()]
+    .filter(([, val]) => val.plays > 0)
+    .map(([key, val]) => ({ ...val, key }))
+    .sort(orderTotals)
+    .slice(0, 12)
+    .map(({ key: _k, ...rest }) => rest)
+
+  const sources = [...sourceMap.entries()]
+    .filter(([, seconds]) => seconds > 0)
+    .map(([source, seconds]) => ({ source, seconds }))
+    .sort((a, b) => b.seconds - a.seconds)
+
+  return {
+    ...base,
+    generatedAt: now,
+    seconds: Math.round(totalSeconds * 100) / 100,
+    plays: totalPlays,
+    completed: totalCompleted,
+    skipped: totalSkipped,
+    firstAt,
+    lastAt,
+    uniqueTracks: Math.max(base.uniqueTracks + addedTracksOutsideBase, tracks.length),
+    activeDays: days.length,
+    streak: computeStreak(days),
+    tracks,
+    artists,
+    days,
+    hours,
+    sources,
+  }
 }

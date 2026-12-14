@@ -1,15 +1,43 @@
 import { getDB } from '../../db'
-import { listeningDate, listeningTrackKey } from '@common/types/listening'
+import { isQualifiedListen, listeningDate, listeningTrackKey } from '@common/types/listening'
 import type { ListeningCheckpoint, ListeningCommand, ListeningOverview, ListeningPreferences, ListeningReport, ListeningTrack } from '@common/types/listening'
-import { aggregateListening, archiveListening, makeListeningReport } from './reports'
+import type { SyncedDeviceListeningLedger, SyncedListeningArchiveFile, SyncedListeningDay } from '@common/types/webdavSync'
+import { aggregateListening, archiveListening, makeListeningReport, mergeReportWithRemoteDevices } from './reports'
 
 const retention = 90 * 86400000
-interface State extends ListeningPreferences { prunedBefore: number }
+const REMOTE_STATE_ROW_ID = 2
+interface State extends ListeningPreferences { prunedBefore: number, deviceId?: string }
 let initialized = false
 let lastMaintained = 0
 let maintainedMonth = ''
 const readState = (): State => JSON.parse((getDB().prepare('SELECT data FROM listening_state WHERE id = 1').get() as { data: string }).data)
 const saveState = (state: State) => getDB().prepare('INSERT OR REPLACE INTO listening_state (id, data) VALUES (1, ?)').run(JSON.stringify(state))
+const createDeviceId = () => `desktop-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+const ensureDeviceId = (): string => {
+  const state = readState()
+  if (state.deviceId && /^[\da-z._:-]{3,80}$/i.test(state.deviceId)) return state.deviceId
+  state.deviceId = createDeviceId()
+  saveState(state)
+  return state.deviceId
+}
+const readRemoteDevices = (): Record<string, SyncedDeviceListeningLedger> => {
+  const row = getDB().prepare('SELECT data FROM listening_state WHERE id = ?').get(REMOTE_STATE_ROW_ID) as { data: string } | undefined
+  if (!row?.data) return {}
+  try {
+    const parsed = JSON.parse(row.data)
+    return parsed && typeof parsed == 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+const saveRemoteDevices = (devices: Record<string, SyncedDeviceListeningLedger>) => {
+  const db = getDB()
+  if (!Object.keys(devices).length) {
+    db.prepare('DELETE FROM listening_state WHERE id = ?').run(REMOTE_STATE_ROW_ID)
+    return
+  }
+  db.prepare('INSERT OR REPLACE INTO listening_state (id, data) VALUES (?, ?)').run(REMOTE_STATE_ROW_ID, JSON.stringify(devices))
+}
 const validTrack = (track: ListeningTrack) => track && typeof track.id == 'string' && track.id.length > 0 && track.id.length <= 500 &&
   typeof track.name == 'string' && !!track.name.trim() && typeof track.singer == 'string' && ['tx', 'wy', 'bili', 'kw', 'kg', 'mg', 'local'].includes(track.source)
 const compactTrack = (track: ListeningTrack): ListeningTrack => ({ id: track.id, source: track.source, name: track.name.slice(0, 120), singer: track.singer.slice(0, 120) })
@@ -115,8 +143,20 @@ export const listeningOverview = (): ListeningOverview => {
   ensureInitialized()
   maintain(Date.now(), true)
   const db = getDB()
-  const { prunedBefore, ...preferences } = readState()
-  const periods = (db.prepare("SELECT period FROM listening_report UNION SELECT period FROM listening_rollup WHERE kind = 'total' ORDER BY period DESC").all() as Array<{ period: string }>).map(row => row.period)
+  const { prunedBefore, deviceId: _deviceId, ...preferences } = readState()
+  const periodSet = new Set<string>(
+    (db.prepare("SELECT period FROM listening_report UNION SELECT period FROM listening_rollup WHERE kind = 'total'").all() as Array<{ period: string }>).map(row => row.period),
+  )
+  const remoteDevices = readRemoteDevices()
+  const currentDay = listeningDate(Date.now())
+  for (const dev of Object.values(remoteDevices)) {
+    for (const [dateKey, day] of Object.entries(dev.days || {})) {
+      if (!day || (Number(day.seconds) || 0) <= 0 || dateKey > currentDay) continue
+      periodSet.add(dateKey.slice(0, 7))
+      periodSet.add(dateKey.slice(0, 4))
+    }
+  }
+  const periods = [...periodSet].sort((a, b) => b.localeCompare(a))
   const storedBytes = (db.prepare('SELECT SUM(size) AS size FROM (SELECT SUM(length(CAST(data AS BLOB))) AS size FROM listening_session UNION ALL SELECT SUM(length(CAST(data AS BLOB))) FROM listening_rollup UNION ALL SELECT SUM(length(CAST(data AS BLOB))) FROM listening_report UNION ALL SELECT SUM(length(CAST(data AS BLOB))) FROM listening_state)').get() as { size: number }).size ?? 0
   const sessions = (db.prepare('SELECT COUNT(*) AS count FROM listening_session').get() as { count: number }).count
   return { preferences, periods, storedBytes, sessions }
@@ -127,8 +167,146 @@ export const listeningReport = (period: string): ListeningReport => {
   ensureInitialized()
   maintain(Date.now(), true)
   const db = getDB()
+  const now = Date.now()
   const saved = db.prepare('SELECT data FROM listening_report WHERE period = ?').get(period) as { data: string } | undefined
-  return saved ? JSON.parse(saved.data) : makeListeningReport(db, period, readState().startedAt, Date.now())
+  const base: ListeningReport = saved ? JSON.parse(saved.data) : makeListeningReport(db, period, readState().startedAt, now)
+  const remoteDevices = readRemoteDevices()
+  return mergeReportWithRemoteDevices(base, remoteDevices, period, now)
+}
+
+const exportLocalDeviceLedger = (deviceId: string, now: number): SyncedDeviceListeningLedger => {
+  const db = getDB()
+  const days: Record<string, SyncedListeningDay> = {}
+
+  // 1. Export detailed daily stats from retained listening sessions (up to 90 days)
+  const sessionRows = db.prepare('SELECT data FROM listening_session ORDER BY updated_at DESC LIMIT 5000').all() as Array<{ data: string }>
+  for (const row of sessionRows) {
+    const entry = parseEntry(row.data)
+    if (!entry || entry.listened <= 0) continue
+    const dateKey = listeningDate(entry.startedAt)
+    const day = (days[dateKey] ??= {
+      seconds: 0,
+      tracks: {},
+      hours: Array(24).fill(0),
+    })
+    day.seconds = Math.round((day.seconds + entry.listened) * 100) / 100
+    const hour = new Date(entry.startedAt).getHours()
+    if (day.hours && hour >= 0 && hour < 24) {
+      day.hours[hour] = Math.round((day.hours[hour] + entry.listened) * 100) / 100
+    }
+    const tKey = listeningTrackKey(entry.track)
+    const existing = day.tracks[tKey]
+    const qualified = isQualifiedListen(entry) ? 1 : 0
+    const completed = entry.completed && qualified ? 1 : 0
+    const skipped = entry.skipped ? 1 : 0
+    if (existing) {
+      existing.seconds = Math.round((existing.seconds + entry.listened) * 100) / 100
+      existing.plays += qualified
+      existing.completed += completed
+      existing.skipped += skipped
+    } else {
+      day.tracks[tKey] = {
+        id: entry.track.id,
+        source: entry.track.source,
+        name: entry.track.name,
+        singer: entry.track.singer,
+        seconds: Math.round(entry.listened * 100) / 100,
+        plays: qualified,
+        completed,
+        skipped,
+      }
+    }
+  }
+
+  // 2. Preserve older archived days (from monthly reports older than session retention)
+  const archivedRows = db.prepare('SELECT period, data FROM listening_report WHERE length(period) = 7').all() as Array<{ period: string, data: string }>
+  for (const row of archivedRows) {
+    try {
+      const report = JSON.parse(row.data) as ListeningReport
+      for (const d of report.days || []) {
+        if (!d?.date || (Number(d.seconds) || 0) <= 0 || days[d.date]) continue
+        days[d.date] = {
+          seconds: Math.round(Number(d.seconds) * 100) / 100,
+          tracks: {},
+        }
+      }
+    } catch {
+      // Ignore malformed archived report
+    }
+  }
+
+  // Trim empty hour arrays to keep sync payload compact
+  for (const day of Object.values(days)) {
+    if (day.hours && !day.hours.some(v => v > 0)) delete day.hours
+  }
+
+  return {
+    deviceId,
+    platform: 'desktop',
+    updatedAt: now,
+    days,
+  }
+}
+
+export const listeningSyncRead = (): SyncedListeningArchiveFile => {
+  ensureInitialized()
+  const now = Date.now()
+  return getDB().transaction(() => {
+    const deviceId = ensureDeviceId()
+    const localLedger = exportLocalDeviceLedger(deviceId, now)
+    const remoteDevices = readRemoteDevices()
+    const devices: Record<string, SyncedDeviceListeningLedger> = { ...remoteDevices }
+    if (Object.keys(localLedger.days).length > 0) {
+      devices[deviceId] = localLedger
+    }
+    return {
+      version: 1 as const,
+      lastModified: now,
+      devices,
+    }
+  })()
+}
+
+export const listeningSyncApply = (merged: SyncedListeningArchiveFile): SyncedListeningArchiveFile => {
+  ensureInitialized()
+  const now = Date.now()
+  return getDB().transaction(() => {
+    const deviceId = ensureDeviceId()
+    const localLedger = exportLocalDeviceLedger(deviceId, now)
+    const nextRemote: Record<string, SyncedDeviceListeningLedger> = {}
+    for (const [id, ledger] of Object.entries(merged?.devices || {})) {
+      if (!ledger || !Object.keys(ledger.days || {}).length) continue
+      if (id == deviceId) {
+        // Keep any historical days from cloud that are no longer in local 90-day sessions
+        const legacyDays: Record<string, SyncedListeningDay> = {}
+        for (const [dateKey, day] of Object.entries(ledger.days || {})) {
+          if (!localLedger.days[dateKey] && (Number(day?.seconds) || 0) > 0) {
+            legacyDays[dateKey] = day
+          }
+        }
+        if (Object.keys(legacyDays).length > 0) {
+          const legacyId = `legacy_${deviceId}`
+          nextRemote[legacyId] = {
+            deviceId: legacyId,
+            platform: 'desktop',
+            updatedAt: ledger.updatedAt || now,
+            days: legacyDays,
+          }
+        }
+        continue
+      }
+      nextRemote[id] = ledger
+    }
+    saveRemoteDevices(nextRemote)
+    return {
+      version: 1 as const,
+      lastModified: merged?.lastModified || now,
+      devices: {
+        ...nextRemote,
+        ...(Object.keys(localLedger.days).length > 0 ? { [deviceId]: localLedger } : {}),
+      },
+    }
+  })()
 }
 
 export const listeningManage = (command: ListeningCommand): ListeningOverview => {
@@ -157,6 +335,7 @@ export const listeningManage = (command: ListeningCommand): ListeningOverview =>
       case 'restore': state.ignored = state.ignored.filter(track => listeningTrackKey(track) != command.key); break
       case 'clear':
         db.exec('DELETE FROM listening_session; DELETE FROM listening_rollup; DELETE FROM listening_report;')
+        db.prepare('DELETE FROM listening_state WHERE id = ?').run(REMOTE_STATE_ROW_ID)
         state.startedAt = now
         state.recordingSince = now
         state.preferenceSince = now

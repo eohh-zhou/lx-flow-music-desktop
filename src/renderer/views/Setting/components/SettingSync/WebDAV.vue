@@ -187,6 +187,7 @@ const actionHint = computed(() => {
   if (error.value || state.value.error || state.value.busy) return ''
   if (savedNotice.value) return t('webdav__saved')
   if (state.value.lastAction == 'tested') return t('webdav__test_ok')
+  if (state.value.lastAction == 'merged') return t('webdav__merged')
   if (state.value.lastAction == 'uploaded') return t('webdav__uploaded')
   if (state.value.lastAction == 'downloaded') return t('webdav__downloaded')
   if (state.value.lastAction == 'up_to_date') return t('webdav__up_to_date')

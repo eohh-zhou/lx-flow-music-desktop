@@ -96,6 +96,8 @@ function createMemoryTransport() {
     files,
     writes: 0,
     reads: 0,
+    listeningWrites: 0,
+    listeningReads: 0,
     async testConnection() {},
     async readPlaylists(syncPath) {
       this.reads++
@@ -107,10 +109,20 @@ function createMemoryTransport() {
       this.writes++
       files.set(utils.getWebDAVPlaylistsPath(syncPath), content)
     },
+    async readListening(syncPath) {
+      this.listeningReads++
+      const key = utils.getWebDAVListeningPath(syncPath)
+      if (!files.has(key)) return null
+      return utils.parseWebDAVListeningFile(files.get(key))
+    },
+    async writeListening(syncPath, content) {
+      this.listeningWrites++
+      files.set(utils.getWebDAVListeningPath(syncPath), content)
+    },
   }
 }
 
-function createHarness(transport, initial = makeSnapshot(), clockStart = 1700000000000) {
+function createHarness(transport, initial = makeSnapshot(), clockStart = 1700000000000, extraOpts = {}) {
   let now = clockStart
   const h = {
     value: plain(initial),
@@ -135,6 +147,7 @@ function createHarness(transport, initial = makeSnapshot(), clockStart = 1700000
     backup: current => { h.backups.push(plain(current)) },
     guard: () => { if (h.blocked) throw new Error('lan_enabled') },
     now: () => now,
+    ...extraOpts,
   })
   return h
 }
@@ -330,7 +343,7 @@ test('WebDAVClient works end-to-end against a real HTTP WebDAV server and maps N
   }
 })
 
-test('WebDAVEngine protects first sync, skips unchanged uploads, syncs mobile updates without erasing desktop dislikes, and resolves conflicts', async() => {
+test('WebDAVEngine performs additive union sync across devices, merges playlists/tracks/dislikes without overwriting, and preserves mobile extras', async() => {
   const transport = createMemoryTransport()
   const desktopA = createHarness(transport, makeSnapshot('1', 'bad@artist'))
 
@@ -344,20 +357,31 @@ test('WebDAVEngine protects first sync, skips unchanged uploads, syncs mobile up
   assert.equal(transport.writes, 1)
   assert.equal(desktopA.engine.lastAction, 'up_to_date')
 
-  // First sync on another device with different local lists -> conflict prompt
+  // First sync on another device with different local lists -> additive merge (keeps BOTH sides, zero data loss!)
   const desktopB = createHarness(transport, makeSnapshot('2', 'other@artist'))
   await desktopB.engine.sync()
-  assert.equal(desktopB.engine.conflict.reason, 'first_sync')
-  assert.equal(desktopB.value.lists.defaultList[0].id, 'tx_2')
-
-  // Resolve by choosing remote -> backs up local and applies remote
-  await desktopB.engine.resolve(desktopB.engine.conflict.token, 'remote')
+  assert.equal(desktopB.engine.conflict, null)
+  assert.equal(desktopB.engine.lastAction, 'merged')
   assert.equal(desktopB.backups.length, 1)
-  assert.equal(desktopB.value.lists.defaultList[0].id, 'tx_1')
-  assert.equal(desktopB.value.dislike, 'bad@artist')
+  assert.deepEqual(desktopB.value.lists.defaultList.map(t => t.id).sort(), ['tx_1', 'tx_2'])
+  assert.deepEqual(desktopB.value.lists.userList.map(l => l.id).sort(), ['pl_1', 'pl_2'])
+  assert.equal(desktopB.value.dislike, 'bad@artist\nother@artist')
 
-  // Simulate mobile uploading updated playlists WITHOUT dislike field but WITH playHistory
-  const mobileLists = makeSnapshot('mobile').lists
+  // Syncing desktopB again immediately is idempotent -> up_to_date with zero extra writes
+  const writesBefore = transport.writes
+  await desktopB.engine.sync()
+  assert.equal(desktopB.engine.lastAction, 'up_to_date')
+  assert.equal(transport.writes, writesBefore)
+
+  // Simulate mobile uploading a playlist with the SAME name ('歌单 1') and new track + playHistory WITHOUT dislike
+  const mobileLists = utils.normalizeWebDAVLists({
+    defaultList: [makeSong('mobile')],
+    loveList: [makeSong('m_love')],
+    userList: [
+      { id: 'mobile_pl_same_name', name: '歌单 1', locationUpdateTime: null, list: [makeSong('m_inside_pl1')] },
+      { id: 'mobile_only_pl', name: '手机专属歌单', locationUpdateTime: null, list: [makeSong('m_only')] },
+    ],
+  })
   transport.files.set('/LX_Music/playlists.json', JSON.stringify({
     version: '2',
     lastModified: 1700009999999,
@@ -365,35 +389,142 @@ test('WebDAVEngine protects first sync, skips unchanged uploads, syncs mobile up
     playHistory: [{ id: 'tx_mobile', playedAt: 1700009999000 }],
   }))
 
-  // Desktop A hasn't changed locally -> auto-downloads mobile lists and KEEPS desktop dislike rules
+  // Desktop A syncs -> additively merges mobile tracks into desktop lists, merges same-name playlist, preserves dislikes and playHistory
   await desktopA.engine.sync()
-  assert.equal(desktopA.engine.lastAction, 'downloaded')
-  assert.equal(desktopA.value.lists.defaultList[0].id, 'tx_mobile')
+  assert.equal(desktopA.engine.lastAction, 'merged')
+  assert.deepEqual(desktopA.value.lists.defaultList.map(t => t.id).sort(), ['tx_1', 'tx_mobile'])
+  assert.deepEqual(desktopA.value.lists.loveList.map(t => t.id), ['tx_m_love'])
+  const pl1 = desktopA.value.lists.userList.find(l => l.name == '歌单 1')
+  assert.ok(pl1)
+  assert.deepEqual(pl1.list.map(t => t.id).sort(), ['tx_1_u', 'tx_m_inside_pl1'])
+  assert.ok(desktopA.value.lists.userList.some(l => l.name == '手机专属歌单'))
   assert.equal(desktopA.value.dislike, 'bad@artist')
 
-  // Desktop A now edits playlists -> uploads with monotonically increasing lastModified and preserved mobile playHistory
-  desktopA.value.lists = makeSnapshot('desktop_after_mobile').lists
-  await desktopA.engine.sync()
-  assert.equal(desktopA.engine.lastAction, 'uploaded')
   const rawAfter = JSON.parse(transport.files.get('/LX_Music/playlists.json'))
   assert.ok(rawAfter.lastModified > 1700009999999)
   assert.equal(rawAfter.playHistory[0].id, 'tx_mobile')
+  assert.equal(rawAfter.dislike, 'bad@artist')
+})
 
-  // Both sides change -> conflict; stale token rejected
-  desktopA.value.lists = makeSnapshot('local_conflict').lists
-  transport.files.set('/LX_Music/playlists.json', JSON.stringify({
-    version: '2',
-    lastModified: rawAfter.lastModified + 5000,
-    data: makeSnapshot('remote_conflict').lists,
-  }))
-  await desktopA.engine.sync()
-  assert.equal(desktopA.engine.conflict.reason, 'both_changed')
-  const oldToken = desktopA.engine.conflict.token
-  desktopA.value.lists = makeSnapshot('edited_during_prompt').lists
-  await assert.rejects(desktopA.engine.resolve(oldToken, 'local'), /conflict_changed/)
-  await desktopA.engine.resolve(desktopA.engine.conflict.token, 'local')
-  assert.equal(desktopA.engine.conflict, null)
-  assert.equal(JSON.parse(transport.files.get('/LX_Music/playlists.json')).data.defaultList[0].id, 'tx_edited_during_prompt')
+test('Desktop SQLite listening archive and mobile ledger sync additively without double counting across repeated syncs', async() => {
+  const tables = load('src/main/worker/dbService/tables.ts')
+  const listeningTypes = load('src/common/types/listening.ts')
+  const db = new DatabaseSync(':memory:')
+  db.transaction = fn => () => { db.exec('BEGIN'); try { const v = fn(); db.exec('COMMIT'); return v } catch (e) { db.exec('ROLLBACK'); throw e } }
+  for (const [name, sql] of tables.default) if (name.includes('listening_')) db.exec(sql)
+
+  const baseDay = new Date(2026, 11, 14, 10, 0, 0).getTime() // 2026-12-14 10:00 local
+  class FixedDate extends Date { static now() { return baseDay + 3600000 } }
+  const reports = loader({ '@common/types/listening': listeningTypes }, { Date: FixedDate })('src/main/worker/dbService/modules/listening/reports.ts')
+  const listeningDb = loader({
+    [path.resolve(root, 'src/main/worker/dbService/db.ts')]: { getDB: () => db },
+    '@common/types/listening': listeningTypes,
+    [path.resolve(root, 'src/main/worker/dbService/modules/listening/reports.ts')]: reports,
+  }, { Date: FixedDate })('src/main/worker/dbService/modules/listening/index.ts')
+
+  // Desktop records 2 sessions on 2026-12-14: Eason 200s (1 play) + Jay 150s (1 play) = 350s
+  listeningDb.listeningSave({
+    sessionId: 'desk-s1',
+    revision: 1,
+    track: { id: 'tx_eason', source: 'tx', name: '富士山下', singer: '陈奕迅' },
+    startedAt: baseDay,
+    updatedAt: baseDay + 200000,
+    duration: 240,
+    listened: 200,
+    coverage: 200,
+    completed: false,
+    skipped: false,
+  })
+  listeningDb.listeningSave({
+    sessionId: 'desk-s2',
+    revision: 1,
+    track: { id: 'wy_jay', source: 'wy', name: '晴天', singer: '周杰伦' },
+    startedAt: baseDay + 300000,
+    updatedAt: baseDay + 450000,
+    duration: 260,
+    listened: 150,
+    coverage: 150,
+    completed: false,
+    skipped: false,
+  })
+
+  // Mobile previously uploaded 2026-12-13 (300s) and 2026-12-14 (Eason 400s / 2 plays + Stefanie 180s / 1 play)
+  const transport = createMemoryTransport()
+  const mobileArchive = {
+    version: 1,
+    lastModified: baseDay + 500000,
+    devices: {
+      'mobile-phone-1': {
+        deviceId: 'mobile-phone-1',
+        platform: 'mobile',
+        updatedAt: baseDay + 500000,
+        days: {
+          '2026-12-13': {
+            seconds: 300,
+            tracks: {
+              'tx:tx_yanzi': { id: 'tx_yanzi', source: 'tx', name: '遇见', singer: '孙燕姿', seconds: 300, plays: 2, completed: 1, skipped: 0 },
+            },
+          },
+          '2026-12-14': {
+            seconds: 580,
+            hours: Array.from({ length: 24 }, (_, h) => (h == 21 ? 580 : 0)),
+            tracks: {
+              'tx:tx_eason': { id: 'tx_eason', source: 'tx', name: '富士山下', singer: '陈奕迅', seconds: 400, plays: 2, completed: 1, skipped: 0 },
+              'tx:tx_yanzi': { id: 'tx_yanzi', source: 'tx', name: '遇见', singer: '孙燕姿', seconds: 180, plays: 1, completed: 1, skipped: 0 },
+            },
+          },
+        },
+      },
+    },
+  }
+  transport.files.set('/LX_Music/listening_archive.json', JSON.stringify(mobileArchive))
+
+  const desktop = createHarness(transport, makeSnapshot('1'), baseDay + 600000, {
+    localListening: async() => listeningDb.listeningSyncRead(),
+    applyListening: async archive => { listeningDb.listeningSyncApply(archive) },
+  })
+
+  // First sync: merges desktop (350s) + mobile (300s + 580s) = 1230s
+  await desktop.engine.sync()
+  const report1 = listeningDb.listeningReport('2026-12')
+  assert.equal(report1.seconds, 1230)
+  assert.equal(report1.activeDays, 2)
+  assert.equal(report1.streak, 2)
+  const eason1 = report1.tracks.find(t => t.track.id == 'tx_eason')
+  assert.equal(eason1.seconds, 600)
+  assert.equal(eason1.plays, 3)
+  assert.equal(report1.hours[10], 350)
+  assert.equal(report1.hours[21], 580)
+
+  // Cloud file carries BOTH desktop and mobile buckets cleanly
+  const cloudArchive = JSON.parse(transport.files.get('/LX_Music/listening_archive.json'))
+  assert.equal(Object.keys(cloudArchive.devices).length, 2)
+  assert.ok(cloudArchive.devices['mobile-phone-1'])
+
+  // Repeat sync 5 times -> totals NEVER inflate or double-count, and zero extra listening writes happen
+  const lWrites = transport.listeningWrites
+  for (let i = 0; i < 5; i++) {
+    await desktop.engine.sync()
+  }
+  assert.equal(transport.listeningWrites, lWrites)
+  const reportAfterRepeats = listeningDb.listeningReport('2026-12')
+  assert.equal(reportAfterRepeats.seconds, 1230)
+  assert.equal(reportAfterRepeats.tracks.find(t => t.track.id == 'tx_eason').plays, 3)
+
+  // Mobile listens 120s more on 2026-12-14 -> desktop picks up exact +120s delta (1350s)
+  cloudArchive.devices['mobile-phone-1'].days['2026-12-14'].seconds = 700
+  cloudArchive.devices['mobile-phone-1'].days['2026-12-14'].tracks['tx:tx_eason'].seconds = 520
+  cloudArchive.devices['mobile-phone-1'].days['2026-12-14'].tracks['tx:tx_eason'].plays = 3
+  cloudArchive.lastModified += 5000
+  transport.files.set('/LX_Music/listening_archive.json', JSON.stringify(cloudArchive))
+
+  await desktop.engine.sync()
+  const reportUpdated = listeningDb.listeningReport('2026-12')
+  assert.equal(reportUpdated.seconds, 1350)
+  assert.equal(reportUpdated.tracks.find(t => t.track.id == 'tx_eason').seconds, 720)
+  assert.equal(reportUpdated.tracks.find(t => t.track.id == 'tx_eason').plays, 4)
+
+  db.close()
 })
 
 test('Real SQLite webdavSyncApply preserves local tracks, temp queue and desktop dislikes when remote omits dislikes, and rolls back on concurrent edits', () => {
@@ -593,4 +724,184 @@ test('WebDAV IPC module encrypts password via safeStorage, never leaks plaintext
   assert.equal(cleared.status.hasPassword, false)
   assert.equal(cleared.status.configured, false)
   assert.equal(cleared.status.auto, false)
+})
+
+test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in 1 round with zero ping-pong uploads and exact listening totals', async() => {
+  // 1. Real Desktop SQLite listening DB + real Desktop WebDAVEngine
+  const tables = load('src/main/worker/dbService/tables.ts')
+  const listeningTypes = load('src/common/types/listening.ts')
+  const db = new DatabaseSync(':memory:')
+  db.transaction = fn => () => { db.exec('BEGIN'); try { const v = fn(); db.exec('COMMIT'); return v } catch (e) { db.exec('ROLLBACK'); throw e } }
+  for (const [name, sql] of tables.default) if (name.includes('listening_')) db.exec(sql)
+
+  const baseDay = new Date(2026, 11, 14, 15, 0, 0).getTime()
+  class FixedDate extends Date { static now() { return baseDay + 3600000 } }
+  const reports = loader({ '@common/types/listening': listeningTypes }, { Date: FixedDate })('src/main/worker/dbService/modules/listening/reports.ts')
+  const listeningDb = loader({
+    [path.resolve(root, 'src/main/worker/dbService/db.ts')]: { getDB: () => db },
+    '@common/types/listening': listeningTypes,
+    [path.resolve(root, 'src/main/worker/dbService/modules/listening/reports.ts')]: reports,
+  }, { Date: FixedDate })('src/main/worker/dbService/modules/listening/index.ts')
+
+  listeningDb.listeningSave({
+    sessionId: 'd-e2e-1',
+    revision: 1,
+    track: { id: 'tx_shared', source: 'tx', name: '富士山下', singer: '陈奕迅' },
+    startedAt: baseDay,
+    updatedAt: baseDay + 240000,
+    duration: 240,
+    listened: 240,
+    coverage: 240,
+    completed: true,
+    skipped: false,
+  })
+
+  const transport = createMemoryTransport()
+  const desktop = createHarness(
+    transport,
+    {
+      lists: utils.normalizeWebDAVLists({
+        defaultList: [makeSong('d1')],
+        loveList: [makeSong('d_love')],
+        userList: [{ id: 'pl_d1', name: '共同歌单', locationUpdateTime: null, list: [makeSong('shared_d')] }],
+      }),
+      dislike: 'desktop_dislike@artist',
+    },
+    baseDay + 500000,
+    {
+      localListening: async() => listeningDb.listeningSyncRead(),
+      applyListening: async archive => { listeningDb.listeningSyncApply(archive) },
+    },
+  )
+
+  // 2. Real Mobile webdavMerge + webdavSync + listeningStats connected to the EXACT SAME WebDAV transport
+  const mobileRoot = path.join(root, 'mobile')
+  const { loadModules: loadMobile } = require(path.join(mobileRoot, 'tests/helpers.cjs'))
+  const mobileStorage = new Map([
+    ['@flow_listening_stats_v1', {
+      '2026-12-14': {
+        seconds: 360,
+        tracks: { 'track:tx_shared': { name: '富士山下', singer: '陈奕迅', seconds: 360, source: 'tx', plays: 2 } },
+      },
+    }],
+    ['@flow_listening_device_id_v1', 'mobile-e2e-1'],
+  ])
+  let mobileLists = {
+    defaultList: [
+      makeSong('m1'),
+      { id: 'local_phone_only', source: 'local', name: '手机录音', singer: '我', interval: '01:00', meta: { filePath: '/storage/emulated/0/a.mp3' } },
+    ],
+    loveList: [makeSong('m_love')],
+    tempList: [],
+    userList: [{ id: 'pl_m1', name: '共同歌单', locationUpdateTime: null, list: [makeSong('shared_m')] }],
+  }
+  const mobileSetting = {
+    setting: {
+      'sync.webdav.enable': true,
+      'sync.webdav.syncLists': true,
+      'sync.webdav.url': 'https://dav.jianguoyun.com/dav/',
+      'sync.webdav.path': '/LX_Music/',
+      'sync.webdav.lastSyncTimeLists': 0,
+    },
+  }
+  const mobileGlobals = {
+    global: { state_event: { on: () => {} }, app_event: { on: () => {}, playHistoryUpdated: () => {}, download_list_changed: () => {} } },
+    setInterval: () => 1,
+  }
+  const mobileListening = loadMobile({
+    'react-native': { AppState: { addEventListener() {} } },
+    'react-native-background-timer': { setInterval: () => 1 },
+    '@/store/player/state': { isPlay: false, playRate: 1, musicInfo: { id: '' } },
+    '@/plugins/player': { getPosition: async() => 0 },
+    '@/plugins/storage': {
+      getData: async k => (mobileStorage.has(k) ? plain(mobileStorage.get(k)) : null),
+      saveDataAtomic: async entries => { for (const [k, v] of entries) mobileStorage.set(k, plain(v)) },
+    },
+  }, mobileGlobals)('src/core/player/listeningStats.ts')
+  const mobileMerge = loadMobile()('src/core/sync/webdavMerge.ts')
+  const mobileArchive = loadMobile()('src/core/player/listeningArchive.ts')
+  let mobileOverwriteRemoteFlags = []
+  let mobilePlaylistUploads = 0
+  let mobileListeningUploads = 0
+  const mobileSync = loadMobile({
+    '@/utils/webdav': {
+      downloadFile: async p => (transport.files.has(p) ? transport.files.get(p) : null),
+      uploadFile: async(p, content) => {
+        if (p.endsWith('listening_archive.json')) mobileListeningUploads++
+        else mobilePlaylistUploads++
+        transport.files.set(p, content)
+      },
+    },
+    '@/core/list': {
+      overwriteListFull: async(next, isRemote) => {
+        mobileOverwriteRemoteFlags.push(Boolean(isRemote))
+        mobileLists = plain(next)
+      },
+    },
+    './syncHelpers': {
+      filterSensitiveSettingsForSync: s => s,
+      getAllDataForSync: async() => ({
+        lists: plain(mobileLists),
+        playHistory: [],
+        downloadTasks: [],
+        settings: {},
+        userApis: { list: [], scripts: {} },
+      }),
+    },
+    '@/utils/tools': { confirmDialog: async() => { throw new Error('Should not prompt overwrite') }, toast: () => {} },
+    '@/core/common': { updateSetting: patch => Object.assign(mobileSetting.setting, patch) },
+    '@/store/setting/state': mobileSetting,
+    '@/utils/log': { log: { info: () => {}, warn: () => {}, error: () => {} } },
+    '@/utils/common': { debounce: fn => fn },
+    './opQueue': { clearOperationQueue: async() => {}, loadOperationQueue: async() => {} },
+    '@/core/userApi.ts': { overwriteUserApis: async() => {} },
+    '@/utils/data': { getPlayHistory: async() => [], savePlayHistory: async() => {} },
+    '@/utils/data/download': { normalizeDownloadTasksForSync: t => t, normalizeRemoteSyncedDownloadTasks: t => t, saveDownloadTasks: async() => {} },
+    '@/store/download/state': { tasks: [] },
+    '@/core/player/listeningStats': mobileListening,
+    './webdavMerge': mobileMerge,
+  }, mobileGlobals)('src/core/sync/webdavSync.ts')
+
+  // Round 1: Desktop uploads initial -> Mobile merges & uploads combined
+  await desktop.engine.sync()
+  await mobileSync.triggerWebDAVSync(false)
+  assert.ok(mobileOverwriteRemoteFlags.every(Boolean), 'Mobile sync must pass isRemote=true to avoid re-entrant auto-sync loops')
+
+  // Cloud playlists must NEVER contain mobile device-local audio path, and MUST keep desktop dislike rules
+  const cloudPl = JSON.parse(transport.files.get('/LX_Music/playlists.json'))
+  assert.equal(cloudPl.dislike, 'desktop_dislike@artist')
+  assert.equal(cloudPl.data.defaultList.some(t => t.source == 'local'), false)
+  assert.ok(mobileLists.defaultList.some(t => t.id == 'local_phone_only'), 'Mobile must keep its own local audio file')
+
+  // Round 2: Desktop pulls converged combined lists + listening archive (NO extra upload needed!)
+  await desktop.engine.sync()
+  assert.equal(desktop.value.lists.defaultList.map(t => t.id).join(','), 'tx_d1,tx_m1')
+  assert.equal(desktop.value.lists.loveList.map(t => t.id).join(','), 'tx_d_love,tx_m_love')
+  assert.equal(desktop.value.lists.userList.length, 1)
+  assert.equal(desktop.value.lists.userList[0].list.map(t => t.id).join(','), 'tx_shared_d,tx_shared_m')
+  assert.equal(desktop.value.dislike, 'desktop_dislike@artist')
+
+  // Rounds 3..6: Alternating syncs between Desktop and Mobile MUST trigger ZERO uploads (no ping-pong!)
+  const dPlWrites = transport.writes
+  const dListWrites = transport.listeningWrites
+  const mPlWrites = mobilePlaylistUploads
+  const mListWrites = mobileListeningUploads
+  for (let i = 0; i < 4; i++) {
+    await mobileSync.triggerWebDAVSync(false)
+    await desktop.engine.sync()
+  }
+  assert.equal(transport.writes, dPlWrites, 'Desktop must not ping-pong upload playlists')
+  assert.equal(transport.listeningWrites, dListWrites, 'Desktop must not ping-pong upload listening archive')
+  assert.equal(mobilePlaylistUploads, mPlWrites, 'Mobile must not ping-pong upload playlists')
+  assert.equal(mobileListeningUploads, mListWrites, 'Mobile must not ping-pong upload listening archive')
+
+  // Both Desktop and Mobile show the EXACT SAME combined listening total: 240s + 360s = 600s!
+  const desktopReport = listeningDb.listeningReport('2026-12')
+  const mobileReport = mobileArchive.buildListeningArchive(mobileListening.getListeningStats(), 'month', new Date(2026, 11, 14, 18, 0, 0))
+  assert.equal(desktopReport.seconds, 600)
+  assert.equal(mobileReport.totalSeconds, 600)
+  assert.equal(desktopReport.tracks.find(t => t.track.id == 'tx_shared').seconds, 600)
+  assert.equal(mobileReport.topTracks.find(t => t.id == 'tx_shared').seconds, 600)
+
+  db.close()
 })

@@ -109,6 +109,11 @@ export default () => {
     persist: next => { store.set('journal', next) },
     syncPath: () => syncPath,
     local: async() => global.lx.worker.dbService.webdavSyncRead(),
+    localListening: async() => global.lx.worker.dbService.listeningSyncRead(),
+    applyListening: async archive => {
+      guard()
+      await global.lx.worker.dbService.listeningSyncApply(archive)
+    },
     guard,
     backup: data => {
       const dir = path.join(global.lxDataPath, 'webdav-sync-backups')
@@ -148,6 +153,7 @@ export default () => {
   })
 
   let debounce: NodeJS.Timeout | null = null
+  let listeningDebounce: NodeJS.Timeout | null = null
 
   const savePassword = (nextPassword: string) => {
     if (!nextPassword) {
@@ -223,7 +229,7 @@ export default () => {
           if (command.action == 'sync') await engine.sync()
           else if (command.action == 'upload') await engine.upload()
           else if (command.action == 'download') await engine.download()
-          else if (command.action == 'resolve' && (command.choice == 'local' || command.choice == 'remote')) await engine.resolve(command.token, command.choice)
+          else if (command.action == 'resolve' && (command.choice == 'local' || command.choice == 'remote' || command.choice == 'merge')) await engine.resolve(command.token, command.choice)
           else throw new Error('invalid_choice')
           state.phase = engine.conflict ? 'conflict' : journal.lastSync ? 'synced' : 'idle'
           break
@@ -253,9 +259,17 @@ export default () => {
     debounce.unref()
   }
 
+  const scheduleListening = () => {
+    if (!state.auto || applying) return
+    if (listeningDebounce) clearTimeout(listeningDebounce)
+    listeningDebounce = setTimeout(autoSync, 60000)
+    listeningDebounce.unref()
+  }
+
   setInterval(autoSync, 5 * 60 * 1000).unref()
   global.lx.event_list.on('list_changed', schedule)
   global.lx.event_dislike.on('dislike_changed', schedule)
+  ;(global.lx as any).notifyWebDAVListeningChanged = scheduleListening
   schedule()
   mainHandle<WebDAVCommand, WebDAVResult>(names.webdav_sync_action, async({ params }) => run(params))
 }

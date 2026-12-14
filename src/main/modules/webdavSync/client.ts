@@ -1,11 +1,13 @@
 import { net } from 'electron'
 import { WEBDAV_MAX_BYTES } from '@common/types/webdavSync'
-import type { WebDAVRemoteFile } from '@common/types/webdavSync'
+import type { SyncedListeningArchiveFile, WebDAVRemoteFile } from '@common/types/webdavSync'
 import {
   buildWebDAVTargetUrl,
+  getWebDAVListeningPath,
   getWebDAVPlaylistsPath,
   normalizeWebDAVPath,
   normalizeWebDAVUrl,
+  parseWebDAVListeningFile,
   parseWebDAVPlaylistsFile,
 } from '@common/utils/webdavSync'
 
@@ -156,6 +158,37 @@ export class WebDAVClient {
     if (Buffer.byteLength(content, 'utf8') > WEBDAV_MAX_BYTES) throw new Error('too_large')
     await this.ensureDirectory(syncPath)
     const targetUrl = buildWebDAVTargetUrl(creds.url, getWebDAVPlaylistsPath(syncPath))
+    const result = await webdavRequest(
+      targetUrl,
+      {
+        method: 'PUT',
+        headers: this.headers(creds, { 'Content-Type': 'application/json; charset=utf-8' }),
+        body: content,
+      },
+      PROPFIND_MAX_BYTES,
+    )
+    if (result.status >= 200 && result.status < 300) return
+    throw mapWebDAVStatusError(result.status)
+  }
+
+  async readListening(syncPath: string): Promise<SyncedListeningArchiveFile | null> {
+    const creds = this.requireCredentials()
+    const targetUrl = buildWebDAVTargetUrl(creds.url, getWebDAVListeningPath(syncPath))
+    const result = await webdavRequest(
+      targetUrl,
+      { method: 'GET', headers: this.headers(creds) },
+      WEBDAV_MAX_BYTES,
+    )
+    if (result.status == 404 || result.status == 409) return null
+    if (result.status >= 200 && result.status < 300) return parseWebDAVListeningFile(result.text)
+    throw mapWebDAVStatusError(result.status)
+  }
+
+  async writeListening(syncPath: string, content: string): Promise<void> {
+    const creds = this.requireCredentials()
+    if (Buffer.byteLength(content, 'utf8') > WEBDAV_MAX_BYTES) throw new Error('too_large')
+    await this.ensureDirectory(syncPath)
+    const targetUrl = buildWebDAVTargetUrl(creds.url, getWebDAVListeningPath(syncPath))
     const result = await webdavRequest(
       targetUrl,
       {

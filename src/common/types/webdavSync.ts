@@ -2,6 +2,36 @@ export const WEBDAV_MAX_BYTES = 20 * 1024 * 1024
 export const WEBDAV_DEFAULT_PATH = '/LX_Music/'
 export const WEBDAV_JIANGUOYUN_URL = 'https://dav.jianguoyun.com/dav/'
 
+export interface SyncedListeningTrack {
+  id: string
+  source: string
+  name: string
+  singer: string
+  seconds: number
+  plays: number
+  completed: number
+  skipped: number
+}
+
+export interface SyncedListeningDay {
+  seconds: number
+  tracks: Record<string, SyncedListeningTrack>
+  hours?: number[]
+}
+
+export interface SyncedDeviceListeningLedger {
+  deviceId: string
+  platform: 'desktop' | 'mobile'
+  updatedAt: number
+  days: Record<string, SyncedListeningDay>
+}
+
+export interface SyncedListeningArchiveFile {
+  version: 1
+  lastModified: number
+  devices: Record<string, SyncedDeviceListeningLedger>
+}
+
 export interface WebDAVSyncData {
   lists: LX.Sync.List.ListData
   dislike?: string
@@ -53,14 +83,14 @@ export interface WebDAVStatus {
   phase: 'idle' | 'testing' | 'syncing' | 'conflict' | 'error' | 'synced'
   error: string
   lastSync: number
-  lastAction: '' | 'tested' | 'uploaded' | 'downloaded' | 'up_to_date'
+  lastAction: '' | 'tested' | 'uploaded' | 'downloaded' | 'merged' | 'up_to_date'
   conflict: WebDAVConflict | null
 }
 
 export type WebDAVCommand =
   | { action: 'status' | 'test' | 'sync' | 'upload' | 'download' }
   | { action: 'configure', config: WebDAVConfigInput }
-  | { action: 'resolve', token: string, choice: 'local' | 'remote' }
+  | { action: 'resolve', token: string, choice: 'local' | 'remote' | 'merge' }
 
 export type WebDAVResult =
   | { ok: true, status: WebDAVStatus }

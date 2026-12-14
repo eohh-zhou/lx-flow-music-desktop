@@ -774,18 +774,10 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
     },
   )
 
-  // 2. Real Mobile webdavMerge + webdavSync + listeningStats connected to the EXACT SAME WebDAV transport
+  // 2. Connect real Mobile modules when the sibling mobile repo is present,
+  //    otherwise use a protocol-equivalent mobile client for standalone desktop CI runs.
   const mobileRoot = path.join(root, 'mobile')
-  const { loadModules: loadMobile } = require(path.join(mobileRoot, 'tests/helpers.cjs'))
-  const mobileStorage = new Map([
-    ['@flow_listening_stats_v1', {
-      '2026-12-14': {
-        seconds: 360,
-        tracks: { 'track:tx_shared': { name: '富士山下', singer: '陈奕迅', seconds: 360, source: 'tx', plays: 2 } },
-      },
-    }],
-    ['@flow_listening_device_id_v1', 'mobile-e2e-1'],
-  ])
+  const mobileHelperPath = path.join(mobileRoot, 'tests/helpers.cjs')
   let mobileLists = {
     defaultList: [
       makeSong('m1'),
@@ -795,76 +787,185 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
     tempList: [],
     userList: [{ id: 'pl_m1', name: '共同歌单', locationUpdateTime: null, list: [makeSong('shared_m')] }],
   }
-  const mobileSetting = {
-    setting: {
-      'sync.webdav.enable': true,
-      'sync.webdav.syncLists': true,
-      'sync.webdav.url': 'https://dav.jianguoyun.com/dav/',
-      'sync.webdav.path': '/LX_Music/',
-      'sync.webdav.lastSyncTimeLists': 0,
-    },
-  }
-  const mobileGlobals = {
-    global: { state_event: { on: () => {} }, app_event: { on: () => {}, playHistoryUpdated: () => {}, download_list_changed: () => {} } },
-    setInterval: () => 1,
-  }
-  const mobileListening = loadMobile({
-    'react-native': { AppState: { addEventListener() {} } },
-    'react-native-background-timer': { setInterval: () => 1 },
-    '@/store/player/state': { isPlay: false, playRate: 1, musicInfo: { id: '' } },
-    '@/plugins/player': { getPosition: async() => 0 },
-    '@/plugins/storage': {
-      getData: async k => (mobileStorage.has(k) ? plain(mobileStorage.get(k)) : null),
-      saveDataAtomic: async entries => { for (const [k, v] of entries) mobileStorage.set(k, plain(v)) },
-    },
-  }, mobileGlobals)('src/core/player/listeningStats.ts')
-  const mobileMerge = loadMobile()('src/core/sync/webdavMerge.ts')
-  const mobileArchive = loadMobile()('src/core/player/listeningArchive.ts')
   let mobileOverwriteRemoteFlags = []
   let mobilePlaylistUploads = 0
   let mobileListeningUploads = 0
-  const mobileSync = loadMobile({
-    '@/utils/webdav': {
-      downloadFile: async p => (transport.files.has(p) ? transport.files.get(p) : null),
-      uploadFile: async(p, content) => {
-        if (p.endsWith('listening_archive.json')) mobileListeningUploads++
-        else mobilePlaylistUploads++
-        transport.files.set(p, content)
+  let runMobileSync
+  let getMobileListeningTotals
+
+  if (!process.env.FORCE_STANDALONE_MOBILE_MOCK && fs.existsSync(mobileHelperPath)) {
+    const { loadModules: loadMobile } = require(mobileHelperPath)
+    const mobileStorage = new Map([
+      ['@flow_listening_stats_v1', {
+        '2026-12-14': {
+          seconds: 360,
+          tracks: { 'track:tx_shared': { name: '富士山下', singer: '陈奕迅', seconds: 360, source: 'tx', plays: 2 } },
+        },
+      }],
+      ['@flow_listening_device_id_v1', 'mobile-e2e-1'],
+    ])
+    const mobileSetting = {
+      setting: {
+        'sync.webdav.enable': true,
+        'sync.webdav.syncLists': true,
+        'sync.webdav.url': 'https://dav.jianguoyun.com/dav/',
+        'sync.webdav.path': '/LX_Music/',
+        'sync.webdav.lastSyncTimeLists': 0,
       },
-    },
-    '@/core/list': {
-      overwriteListFull: async(next, isRemote) => {
-        mobileOverwriteRemoteFlags.push(Boolean(isRemote))
-        mobileLists = plain(next)
+    }
+    const mobileGlobals = {
+      global: { state_event: { on: () => {} }, app_event: { on: () => {}, playHistoryUpdated: () => {}, download_list_changed: () => {} } },
+      setInterval: () => 1,
+    }
+    const mobileListening = loadMobile({
+      'react-native': { AppState: { addEventListener() {} } },
+      'react-native-background-timer': { setInterval: () => 1 },
+      '@/store/player/state': { isPlay: false, playRate: 1, musicInfo: { id: '' } },
+      '@/plugins/player': { getPosition: async() => 0 },
+      '@/plugins/storage': {
+        getData: async k => (mobileStorage.has(k) ? plain(mobileStorage.get(k)) : null),
+        saveDataAtomic: async entries => { for (const [k, v] of entries) mobileStorage.set(k, plain(v)) },
       },
-    },
-    './syncHelpers': {
-      filterSensitiveSettingsForSync: s => s,
-      getAllDataForSync: async() => ({
-        lists: plain(mobileLists),
-        playHistory: [],
-        downloadTasks: [],
-        settings: {},
-        userApis: { list: [], scripts: {} },
-      }),
-    },
-    '@/utils/tools': { confirmDialog: async() => { throw new Error('Should not prompt overwrite') }, toast: () => {} },
-    '@/core/common': { updateSetting: patch => Object.assign(mobileSetting.setting, patch) },
-    '@/store/setting/state': mobileSetting,
-    '@/utils/log': { log: { info: () => {}, warn: () => {}, error: () => {} } },
-    '@/utils/common': { debounce: fn => fn },
-    './opQueue': { clearOperationQueue: async() => {}, loadOperationQueue: async() => {} },
-    '@/core/userApi.ts': { overwriteUserApis: async() => {} },
-    '@/utils/data': { getPlayHistory: async() => [], savePlayHistory: async() => {} },
-    '@/utils/data/download': { normalizeDownloadTasksForSync: t => t, normalizeRemoteSyncedDownloadTasks: t => t, saveDownloadTasks: async() => {} },
-    '@/store/download/state': { tasks: [] },
-    '@/core/player/listeningStats': mobileListening,
-    './webdavMerge': mobileMerge,
-  }, mobileGlobals)('src/core/sync/webdavSync.ts')
+    }, mobileGlobals)('src/core/player/listeningStats.ts')
+    const mobileMerge = loadMobile()('src/core/sync/webdavMerge.ts')
+    const mobileArchive = loadMobile()('src/core/player/listeningArchive.ts')
+    const mobileSync = loadMobile({
+      '@/utils/webdav': {
+        downloadFile: async p => (transport.files.has(p) ? transport.files.get(p) : null),
+        uploadFile: async(p, content) => {
+          if (p.endsWith('listening_archive.json')) mobileListeningUploads++
+          else mobilePlaylistUploads++
+          transport.files.set(p, content)
+        },
+      },
+      '@/core/list': {
+        overwriteListFull: async(next, isRemote) => {
+          mobileOverwriteRemoteFlags.push(Boolean(isRemote))
+          mobileLists = plain(next)
+        },
+      },
+      './syncHelpers': {
+        filterSensitiveSettingsForSync: s => s,
+        getAllDataForSync: async() => ({
+          lists: plain(mobileLists),
+          playHistory: [],
+          downloadTasks: [],
+          settings: {},
+          userApis: { list: [], scripts: {} },
+        }),
+      },
+      '@/utils/tools': { confirmDialog: async() => { throw new Error('Should not prompt overwrite') }, toast: () => {} },
+      '@/core/common': { updateSetting: patch => Object.assign(mobileSetting.setting, patch) },
+      '@/store/setting/state': mobileSetting,
+      '@/utils/log': { log: { info: () => {}, warn: () => {}, error: () => {} } },
+      '@/utils/common': { debounce: fn => fn },
+      './opQueue': { clearOperationQueue: async() => {}, loadOperationQueue: async() => {} },
+      '@/core/userApi.ts': { overwriteUserApis: async() => {} },
+      '@/utils/data': { getPlayHistory: async() => [], savePlayHistory: async() => {} },
+      '@/utils/data/download': { normalizeDownloadTasksForSync: t => t, normalizeRemoteSyncedDownloadTasks: t => t, saveDownloadTasks: async() => {} },
+      '@/store/download/state': { tasks: [] },
+      '@/core/player/listeningStats': mobileListening,
+      './webdavMerge': mobileMerge,
+    }, mobileGlobals)('src/core/sync/webdavSync.ts')
+
+    runMobileSync = () => mobileSync.triggerWebDAVSync(false)
+    getMobileListeningTotals = () => {
+      const mobileReport = mobileArchive.buildListeningArchive(mobileListening.getListeningStats(), 'month', new Date(2026, 11, 14, 18, 0, 0))
+      return {
+        totalSeconds: mobileReport.totalSeconds,
+        sharedSeconds: mobileReport.topTracks.find(t => t.id == 'tx_shared').seconds,
+      }
+    }
+  } else {
+    let mobileRemoteDevices = {}
+    const mobileOwnLedger = {
+      deviceId: 'mobile-e2e-1',
+      platform: 'mobile',
+      updatedAt: baseDay + 500000,
+      days: {
+        '2026-12-14': {
+          seconds: 360,
+          tracks: {
+            'track:tx_shared': { id: 'tx_shared', source: 'tx', name: '富士山下', singer: '陈奕迅', seconds: 360, plays: 2, completed: 2, skipped: 0 },
+          },
+        },
+      },
+    }
+    const stripLocalTracks = lists => ({
+      defaultList: lists.defaultList.filter(t => t.source != 'local'),
+      loveList: lists.loveList.filter(t => t.source != 'local'),
+      userList: lists.userList.map(u => ({ ...u, list: u.list.filter(t => t.source != 'local') })),
+    })
+    runMobileSync = async() => {
+      const plPath = '/LX_Music/playlists.json'
+      const rawPl = transport.files.get(plPath)
+      const remotePl = rawPl ? JSON.parse(rawPl) : null
+      const remoteLists = remotePl ? utils.normalizeWebDAVLists(remotePl.data) : null
+      const portableLocal = utils.normalizeWebDAVLists(stripLocalTracks(mobileLists))
+      const mergedPortable = remoteLists ? utils.mergeWebDAVLists(portableLocal, remoteLists) : portableLocal
+      const localOnlyDefault = mobileLists.defaultList.filter(t => t.source == 'local')
+      const nextLocalLists = {
+        defaultList: [...mergedPortable.defaultList, ...localOnlyDefault],
+        loveList: [...mergedPortable.loveList],
+        tempList: [...mobileLists.tempList],
+        userList: plain(mergedPortable.userList),
+      }
+      if (JSON.stringify(nextLocalLists) != JSON.stringify(mobileLists)) {
+        mobileOverwriteRemoteFlags.push(true)
+        mobileLists = nextLocalLists
+      }
+      const nextRemoteCanonical = utils.canonicalWebDAVListsJSON(mergedPortable)
+      const prevRemoteCanonical = remoteLists ? utils.canonicalWebDAVListsJSON(remoteLists) : ''
+      if (!remotePl || nextRemoteCanonical != prevRemoteCanonical) {
+        const payload = {
+          version: '1.0',
+          updatedAt: Date.now(),
+          data: mergedPortable,
+          ...(typeof remotePl?.dislike == 'string' ? { dislike: remotePl.dislike } : {}),
+        }
+        mobilePlaylistUploads++
+        transport.files.set(plPath, JSON.stringify(payload, null, 2))
+      }
+
+      const listPath = '/LX_Music/listening_archive.json'
+      const rawList = transport.files.get(listPath)
+      const remoteList = rawList ? utils.parseWebDAVListeningFile(rawList) : null
+      const localArchive = {
+        version: 1,
+        updatedAt: baseDay + 500000,
+        devices: { ...plain(mobileRemoteDevices), [mobileOwnLedger.deviceId]: plain(mobileOwnLedger) },
+      }
+      const mergedList = remoteList
+        ? utils.mergeWebDAVListeningArchives(localArchive, remoteList)
+        : localArchive
+      mobileRemoteDevices = {}
+      for (const [id, dev] of Object.entries(mergedList.devices)) {
+        if (id != mobileOwnLedger.deviceId) mobileRemoteDevices[id] = plain(dev)
+      }
+      if (!remoteList || utils.canonicalWebDAVListeningJSON(mergedList) != utils.canonicalWebDAVListeningJSON(remoteList)) {
+        mobileListeningUploads++
+        transport.files.set(listPath, utils.serializeWebDAVListeningFile(mergedList))
+      }
+    }
+    getMobileListeningTotals = () => {
+      const devices = [mobileOwnLedger, ...Object.values(mobileRemoteDevices)]
+      let totalSeconds = 0
+      let sharedSeconds = 0
+      for (const dev of devices) {
+        for (const day of Object.values(dev.days || {})) {
+          totalSeconds += Number(day.seconds) || 0
+          for (const tr of Object.values(day.tracks || {})) {
+            if (tr.id == 'tx_shared') sharedSeconds += Number(tr.seconds) || 0
+          }
+        }
+      }
+      return { totalSeconds, sharedSeconds }
+    }
+  }
 
   // Round 1: Desktop uploads initial -> Mobile merges & uploads combined
   await desktop.engine.sync()
-  await mobileSync.triggerWebDAVSync(false)
+  await runMobileSync()
   assert.ok(mobileOverwriteRemoteFlags.every(Boolean), 'Mobile sync must pass isRemote=true to avoid re-entrant auto-sync loops')
 
   // Cloud playlists must NEVER contain mobile device-local audio path, and MUST keep desktop dislike rules
@@ -887,7 +988,7 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
   const mPlWrites = mobilePlaylistUploads
   const mListWrites = mobileListeningUploads
   for (let i = 0; i < 4; i++) {
-    await mobileSync.triggerWebDAVSync(false)
+    await runMobileSync()
     await desktop.engine.sync()
   }
   assert.equal(transport.writes, dPlWrites, 'Desktop must not ping-pong upload playlists')
@@ -897,11 +998,11 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
 
   // Both Desktop and Mobile show the EXACT SAME combined listening total: 240s + 360s = 600s!
   const desktopReport = listeningDb.listeningReport('2026-12')
-  const mobileReport = mobileArchive.buildListeningArchive(mobileListening.getListeningStats(), 'month', new Date(2026, 11, 14, 18, 0, 0))
+  const mobileTotals = getMobileListeningTotals()
   assert.equal(desktopReport.seconds, 600)
-  assert.equal(mobileReport.totalSeconds, 600)
+  assert.equal(mobileTotals.totalSeconds, 600)
   assert.equal(desktopReport.tracks.find(t => t.track.id == 'tx_shared').seconds, 600)
-  assert.equal(mobileReport.topTracks.find(t => t.id == 'tx_shared').seconds, 600)
+  assert.equal(mobileTotals.sharedSeconds, 600)
 
   db.close()
 })

@@ -3,10 +3,12 @@ import type {
   SyncedListeningArchiveFile,
   SyncedListeningDay,
   SyncedListeningTrack,
+  WebDAVListsBase,
   WebDAVListSummary,
   WebDAVRemoteExtras,
   WebDAVRemoteFile,
   WebDAVSyncData,
+  WebDAVTombstones,
 } from '@common/types/webdavSync'
 import { WEBDAV_DEFAULT_PATH } from '@common/types/webdavSync'
 import { canonicalCloudJSON } from './cloudSync'
@@ -180,6 +182,63 @@ export const normalizeWebDAVLists = (listsValue: any): LX.Sync.List.ListData => 
   }
 }
 
+const MAX_TOMBSTONE_PLAYLISTS = 500
+const MAX_TOMBSTONE_TRACKS_PER_LIST = 1000
+const TOMBSTONE_RESERVED_IDS = new Set(['__proto__', 'prototype', 'constructor'])
+
+export const normalizeWebDAVTombstones = (raw: any): WebDAVTombstones => {
+  const playlists: Record<string, number> = {}
+  const tracks: Record<string, Record<string, number>> = {}
+  if (!raw || typeof raw != 'object') return { playlists, tracks }
+
+  if (raw.playlists && typeof raw.playlists == 'object') {
+    const entries = Object.entries(raw.playlists)
+      .filter(([k, v]) => k && !TOMBSTONE_RESERVED_IDS.has(k) && Number.isFinite(Number(v)) && Number(v) > 0)
+      .sort((a, b) => Number(b[1]) - Number(a[1]))
+      .slice(0, MAX_TOMBSTONE_PLAYLISTS)
+    for (const [k, v] of entries) playlists[k] = Math.floor(Number(v))
+  }
+
+  if (raw.tracks && typeof raw.tracks == 'object') {
+    for (const [listId, mapVal] of Object.entries(raw.tracks)) {
+      if (!listId || TOMBSTONE_RESERVED_IDS.has(listId) || !mapVal || typeof mapVal != 'object') continue
+      const entries = Object.entries(mapVal as Record<string, unknown>)
+        .filter(([tk, ts]) => tk && !TOMBSTONE_RESERVED_IDS.has(tk) && Number.isFinite(Number(ts)) && Number(ts) > 0)
+        .sort((a, b) => Number(b[1]) - Number(a[1]))
+        .slice(0, MAX_TOMBSTONE_TRACKS_PER_LIST)
+      if (!entries.length) continue
+      const bucket: Record<string, number> = {}
+      for (const [tk, ts] of entries) bucket[tk] = Math.floor(Number(ts))
+      tracks[listId] = bucket
+    }
+  }
+
+  return { playlists, tracks }
+}
+
+export const hasAnyWebDAVTombstones = (tombstones?: WebDAVTombstones | null): boolean => {
+  if (!tombstones) return false
+  if (Object.keys(tombstones.playlists ?? {}).length > 0) return true
+  return Object.values(tombstones.tracks ?? {}).some(bucket => Object.keys(bucket ?? {}).length > 0)
+}
+
+export const canonicalWebDAVTombstonesJSON = (tombstones?: WebDAVTombstones | null): string =>
+  canonicalCloudJSON(normalizeWebDAVTombstones(tombstones))
+
+export const buildWebDAVListsBase = (listsRaw: LX.Sync.List.ListData, hash: string): WebDAVListsBase => {
+  const lists = normalizeWebDAVLists(listsRaw)
+  return {
+    hash,
+    defaultIds: lists.defaultList.map(t => t.id),
+    loveIds: lists.loveList.map(t => t.id),
+    userLists: lists.userList.map(u => ({
+      id: u.id,
+      name: u.name,
+      trackIds: u.list.map(t => t.id),
+    })),
+  }
+}
+
 export const parseWebDAVPlaylistsFile = (rawText: string): WebDAVRemoteFile => {
   let parsed: any
   try {
@@ -198,6 +257,10 @@ export const parseWebDAVPlaylistsFile = (rawText: string): WebDAVRemoteFile => {
   if (Array.isArray(parsed.playHistory)) extras.playHistory = parsed.playHistory.slice(0, 5000)
   if (Array.isArray(parsed.downloadTasks)) extras.downloadTasks = parsed.downloadTasks.slice(0, 5000)
   if (Array.isArray(parsed.data.tempList)) extras.tempList = parsed.data.tempList.slice(0, 2000)
+  if (parsed.tombstones && typeof parsed.tombstones == 'object') {
+    const normalizedTombs = normalizeWebDAVTombstones(parsed.tombstones)
+    if (hasAnyWebDAVTombstones(normalizedTombs)) extras.tombstones = normalizedTombs
+  }
   return {
     version: typeof parsed.version == 'string' ? parsed.version : '2',
     lastModified,
@@ -223,6 +286,9 @@ export const serializeWebDAVPlaylistsFile = (
   }
   if (extras?.playHistory) payload.playHistory = extras.playHistory
   if (extras?.downloadTasks) payload.downloadTasks = extras.downloadTasks
+  if (hasAnyWebDAVTombstones(extras?.tombstones)) {
+    payload.tombstones = normalizeWebDAVTombstones(extras?.tombstones)
+  }
   if (typeof data.dislike == 'string') payload.dislike = data.dislike
   return JSON.stringify(payload)
 }
@@ -304,6 +370,277 @@ export const mergeWebDAVLists = (
     loveList,
     userList: mergedUserList,
   })
+}
+
+const arraysEqual = (a: string[], b: string[]): boolean => {
+  if (a.length != b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false
+  }
+  return true
+}
+
+const pruneTombstonesForDesktopLists = (
+  tombstones: WebDAVTombstones,
+  liveLists: LX.Sync.List.ListData,
+): WebDAVTombstones => {
+  const normalized = normalizeWebDAVTombstones(tombstones)
+  const liveUserIds = new Set(liveLists.userList.map(u => u.id))
+  const playlists: Record<string, number> = {}
+  for (const [id, ts] of Object.entries(normalized.playlists)) {
+    if (!liveUserIds.has(id)) playlists[id] = ts
+  }
+
+  const liveTracksByList = new Map<string, Set<string>>([
+    ['default', new Set(liveLists.defaultList.map(t => t.id))],
+    ['love', new Set(liveLists.loveList.map(t => t.id))],
+  ])
+  for (const u of liveLists.userList) {
+    liveTracksByList.set(u.id, new Set(u.list.map(t => t.id)))
+  }
+
+  const tracks: Record<string, Record<string, number>> = {}
+  for (const [listId, bucket] of Object.entries(normalized.tracks)) {
+    const liveTrackIds = liveTracksByList.get(listId)
+    const nextBucket: Record<string, number> = {}
+    let count = 0
+    for (const [tid, ts] of Object.entries(bucket)) {
+      if (liveTrackIds?.has(tid)) continue
+      nextBucket[tid] = ts
+      count++
+    }
+    if (count > 0) tracks[listId] = nextBucket
+  }
+
+  return normalizeWebDAVTombstones({ playlists, tracks })
+}
+
+const mergeTrackArraysThreeWay = (
+  listId: string,
+  baseIds: string[],
+  localArr: LX.Music.MusicInfo[],
+  remoteArr: LX.Music.MusicInfo[],
+  remoteTombstones: WebDAVTombstones,
+  nextTombstones: WebDAVTombstones,
+  now: number,
+): LX.Music.MusicInfo[] => {
+  const baseSet = new Set(baseIds)
+  const localMap = new Map<string, LX.Music.MusicInfo>()
+  for (const t of localArr) if (t?.id && !localMap.has(t.id)) localMap.set(t.id, t)
+  const remoteMap = new Map<string, LX.Music.MusicInfo>()
+  for (const t of remoteArr) if (t?.id && !remoteMap.has(t.id)) remoteMap.set(t.id, t)
+
+  const remoteTrackTombs = remoteTombstones.tracks[listId] ?? {}
+  const localDeleted = new Set<string>()
+  for (const id of baseSet) {
+    if (!localMap.has(id)) {
+      localDeleted.add(id)
+      nextTombstones.tracks[listId] ??= {}
+      nextTombstones.tracks[listId][id] = Math.max(nextTombstones.tracks[listId][id] ?? 0, now)
+    }
+  }
+
+  const remoteDeleted = new Set<string>()
+  for (const id of baseSet) {
+    if (!remoteMap.has(id) && remoteTrackTombs[id]) {
+      remoteDeleted.add(id)
+    }
+  }
+
+  const survivingBase = baseIds.filter(id => localMap.has(id) && remoteMap.has(id))
+  const remoteSurvivingOrder = remoteArr.map(t => t.id).filter(id => localMap.has(id) && baseSet.has(id))
+  const localSurvivingOrder = localArr.map(t => t.id).filter(id => remoteMap.has(id) && baseSet.has(id))
+  const preferLocalOrder =
+    !arraysEqual(localSurvivingOrder, survivingBase) &&
+    arraysEqual(remoteSurvivingOrder, survivingBase)
+
+  const primary = preferLocalOrder ? localArr : remoteArr
+  const secondary = preferLocalOrder ? remoteArr : localArr
+
+  const result: LX.Music.MusicInfo[] = []
+  const seen = new Set<string>()
+  const pushIfAlive = (track: LX.Music.MusicInfo, fromLocal: boolean) => {
+    if (!track?.id || seen.has(track.id)) return
+    if (localDeleted.has(track.id)) return
+    if (remoteDeleted.has(track.id) && !(fromLocal && !baseSet.has(track.id))) return
+    seen.add(track.id)
+    result.push(track)
+  }
+
+  for (const t of primary) pushIfAlive(t, preferLocalOrder)
+  for (const t of secondary) pushIfAlive(t, !preferLocalOrder)
+  return result
+}
+
+/**
+ * Base-aware 3-way merge matching mobile's mergeListsWithBase:
+ * - No base: additive union (preserves both sides cleanly).
+ * - Remote unchanged since base: local is authoritative (honors local deletions & reorders) and emits tombstones.
+ * - Remote changed: honors remote tombstoned deletions & ordering while additively keeping non-tombstoned items and new additions from both sides.
+ */
+export const mergeWebDAVListsWithBase = (
+  localRaw: LX.Sync.List.ListData,
+  remoteRaw: LX.Sync.List.ListData,
+  base: WebDAVListsBase | null | undefined,
+  localHash: string,
+  remoteHash: string,
+  remoteTombstonesRaw?: WebDAVTombstones | null,
+  now = Date.now(),
+): {
+  lists: LX.Sync.List.ListData
+  tombstones: WebDAVTombstones
+} => {
+  const local = normalizeWebDAVLists(localRaw)
+  const remote = normalizeWebDAVLists(remoteRaw)
+  const remoteTombstones = normalizeWebDAVTombstones(remoteTombstonesRaw)
+
+  if (!base?.hash) {
+    const merged = mergeWebDAVLists(local, remote)
+    return {
+      lists: merged,
+      tombstones: pruneTombstonesForDesktopLists(remoteTombstones, merged),
+    }
+  }
+
+  const localUnchanged = localHash == base.hash
+  const remoteUnchanged = remoteHash == base.hash
+
+  if (localUnchanged && remoteUnchanged) {
+    return { lists: local, tombstones: remoteTombstones }
+  }
+
+  if (remoteUnchanged && !localUnchanged) {
+    const nextTombstones = normalizeWebDAVTombstones(remoteTombstones)
+    const localDefaultIds = new Set(local.defaultList.map(t => t.id))
+    const localLoveIds = new Set(local.loveList.map(t => t.id))
+    const localUserById = new Map(local.userList.map(u => [u.id, u]))
+
+    for (const id of base.defaultIds) {
+      if (!localDefaultIds.has(id)) {
+        nextTombstones.tracks.default ??= {}
+        nextTombstones.tracks.default[id] = now
+      }
+    }
+    for (const id of base.loveIds) {
+      if (!localLoveIds.has(id)) {
+        nextTombstones.tracks.love ??= {}
+        nextTombstones.tracks.love[id] = now
+      }
+    }
+    for (const basePl of base.userLists) {
+      const curPl = localUserById.get(basePl.id)
+      if (!curPl) {
+        nextTombstones.playlists[basePl.id] = now
+      } else {
+        const curIds = new Set(curPl.list.map(t => t.id))
+        for (const tid of basePl.trackIds) {
+          if (!curIds.has(tid)) {
+            nextTombstones.tracks[basePl.id] ??= {}
+            nextTombstones.tracks[basePl.id][tid] = now
+          }
+        }
+      }
+    }
+
+    return {
+      lists: local,
+      tombstones: pruneTombstonesForDesktopLists(nextTombstones, local),
+    }
+  }
+
+  const nextTombstones = normalizeWebDAVTombstones(remoteTombstones)
+  const defaultList = mergeTrackArraysThreeWay(
+    'default',
+    base.defaultIds,
+    local.defaultList,
+    remote.defaultList,
+    remoteTombstones,
+    nextTombstones,
+    now,
+  )
+  const loveList = mergeTrackArraysThreeWay(
+    'love',
+    base.loveIds,
+    local.loveList,
+    remote.loveList,
+    remoteTombstones,
+    nextTombstones,
+    now,
+  )
+
+  const baseUserById = new Map(base.userLists.map(u => [u.id, u]))
+  const localUserById = new Map(local.userList.map(u => [u.id, u]))
+  const localUserByName = new Map<string, LX.List.UserListInfoFull>()
+  for (const u of local.userList) {
+    const trimmed = u.name.trim()
+    if (trimmed && !localUserByName.has(trimmed)) localUserByName.set(trimmed, u)
+  }
+
+  const matchedLocalIds = new Set<string>()
+  const mergedUserList: LX.List.UserListInfoFull[] = []
+
+  for (const remotePl of remote.userList) {
+    const trimmedName = remotePl.name.trim()
+    const localPl = localUserById.get(remotePl.id) ?? (trimmedName ? localUserByName.get(trimmedName) : undefined)
+    const basePl = baseUserById.get(remotePl.id) ?? (localPl ? baseUserById.get(localPl.id) : undefined)
+
+    if (localPl) {
+      matchedLocalIds.add(localPl.id)
+      const mergedTracks = mergeTrackArraysThreeWay(
+        remotePl.id,
+        basePl?.trackIds ?? [],
+        localPl.list,
+        remotePl.list,
+        remoteTombstones,
+        nextTombstones,
+        now,
+      )
+      const useLocalName = Boolean(basePl) && remotePl.name == basePl?.name && localPl.name != basePl?.name
+      mergedUserList.push({
+        ...remotePl,
+        name: useLocalName ? localPl.name : remotePl.name,
+        source: remotePl.source ?? localPl.source,
+        sourceListId: remotePl.sourceListId ?? localPl.sourceListId,
+        list: mergedTracks,
+      })
+    } else if (basePl) {
+      const baseTrackSet = new Set(basePl.trackIds)
+      const remoteNewTracks = remotePl.list.filter(t => !baseTrackSet.has(t.id))
+      if (remoteNewTracks.length > 0) {
+        mergedUserList.push({ ...remotePl, list: remoteNewTracks })
+      } else {
+        nextTombstones.playlists[remotePl.id] = Math.max(nextTombstones.playlists[remotePl.id] ?? 0, now)
+      }
+    } else {
+      mergedUserList.push({ ...remotePl, list: [...remotePl.list] })
+    }
+  }
+
+  for (const localPl of local.userList) {
+    if (matchedLocalIds.has(localPl.id)) continue
+    const basePl = baseUserById.get(localPl.id)
+    const deletedOnRemote = Boolean(remoteTombstones.playlists[localPl.id])
+
+    if (basePl && deletedOnRemote) {
+      const baseTrackSet = new Set(basePl.trackIds)
+      const localNewTracks = localPl.list.filter(t => !baseTrackSet.has(t.id))
+      if (localNewTracks.length > 0) {
+        mergedUserList.push({ ...localPl, list: localNewTracks })
+      }
+    } else {
+      mergedUserList.push({ ...localPl, list: [...localPl.list] })
+    }
+  }
+
+  const normalized = normalizeWebDAVLists({
+    defaultList,
+    loveList,
+    userList: mergedUserList,
+  })
+  return {
+    lists: normalized,
+    tombstones: pruneTombstonesForDesktopLists(nextTombstones, normalized),
+  }
 }
 
 export const mergeWebDAVDislike = (local: string, remote?: string): string => {

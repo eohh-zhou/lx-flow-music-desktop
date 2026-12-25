@@ -53,6 +53,7 @@ const hasControlChars = (value: string) => {
 
 const emptyJournal = (): WebDAVJournal => ({
   baseListsHash: '',
+  baseLists: undefined,
   baseDislikeHash: '',
   remoteLastModified: 0,
   lastSync: 0,

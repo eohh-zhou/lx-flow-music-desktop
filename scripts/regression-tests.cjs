@@ -448,6 +448,78 @@ test('usePlayEvent reports playback independently to QQ Music and NetEase Cloud 
   assert.equal(events.eventNames().length, 0)
 })
 
+test('Desktop NetEase musicSearch uses /api/cloudsearch/pc and falls back to public cloudsearch on EAPI failure', async() => {
+  const eapiCalls = []
+  const httpCalls = []
+  let eapiMode = 'ok'
+
+  const sampleSong = {
+    id: 186016,
+    name: '晴天',
+    ar: [{ id: 6452, name: '周杰伦' }],
+    al: { id: 18905, name: '叶惠美', picUrl: 'https://p1.music.126.net/cover.jpg' },
+    dt: 269000,
+    hr: { size: 47000000 },
+    sq: { size: 28000000 },
+    h: { size: 10800000 },
+    l: { size: 4300000 },
+    privilege: { maxBrLevel: 'hires', maxbr: 999000 },
+  }
+
+  const wySearch = loadSource('src/renderer/utils/musicSdk/wy/musicSearch.js', {
+    '../../request': {
+      httpFetch: url => {
+        httpCalls.push(url)
+        return {
+          promise: Promise.resolve({
+            statusCode: 200,
+            body: { code: 200, result: { songs: [sampleSong], songCount: 1 } },
+          }),
+        }
+      },
+    },
+    '../../index': {
+      sizeFormate: n => `${Math.round(n / 1048576)}M`,
+      formatPlayTime: sec => `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(Math.floor(sec % 60)).padStart(2, '0')}`,
+    },
+    './utils/index': {
+      eapiRequest: (endpoint, payload) => {
+        eapiCalls.push({ endpoint, payload })
+        if (eapiMode === 'ok') {
+          return {
+            promise: Promise.resolve({
+              body: { code: 200, result: { songs: [sampleSong], songCount: 120 } },
+            }),
+          }
+        }
+        return {
+          promise: Promise.resolve({
+            body: { code: 400, message: 'blocked' },
+          }),
+        }
+      },
+    },
+  }).default
+
+  const res1 = await wySearch.search('晴天', 1, 30)
+  assert.equal(eapiCalls[0].endpoint, '/api/cloudsearch/pc')
+  assert.equal(eapiCalls[0].payload.s, '晴天')
+  assert.equal(eapiCalls[0].payload.type, 1)
+  assert.equal(res1.total, 120)
+  assert.equal(res1.list.length, 1)
+  assert.equal(res1.list[0].name, '晴天')
+  assert.equal(res1.list[0].singer, '周杰伦')
+  assert.ok(res1.list[0]._types.flac24bit)
+  assert.ok(res1.list[0]._types.flac)
+  assert.equal(httpCalls.length, 0)
+
+  eapiMode = 'fail'
+  const res2 = await wySearch.search('晴天', 1, 30)
+  assert.equal(httpCalls.length, 1)
+  assert.match(httpCalls[0], /^https:\/\/music\.163\.com\/api\/cloudsearch\/pc\?/)
+  assert.equal(res2.list[0].songmid, 186016)
+})
+
 function createSearchHarness(kind) {
   const requests = new Map()
   const listInfo = { page: 1, limit: 20, total: 0, list: [], key: null, noItemLabel: '' }

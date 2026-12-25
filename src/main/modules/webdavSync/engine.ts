@@ -2,17 +2,21 @@ import { createHash } from 'node:crypto'
 import type {
   SyncedListeningArchiveFile,
   WebDAVConflict,
+  WebDAVListsBase,
   WebDAVRemoteExtras,
   WebDAVRemoteFile,
   WebDAVStatus,
   WebDAVSyncData,
 } from '@common/types/webdavSync'
 import {
+  buildWebDAVListsBase,
   canonicalWebDAVListeningJSON,
   canonicalWebDAVListsJSON,
+  canonicalWebDAVTombstonesJSON,
+  hasAnyWebDAVTombstones,
   mergeWebDAVDislike,
   mergeWebDAVListeningArchives,
-  mergeWebDAVLists,
+  mergeWebDAVListsWithBase,
   serializeWebDAVListeningFile,
   serializeWebDAVPlaylistsFile,
   summarizeWebDAVData,
@@ -25,6 +29,7 @@ export interface WebDAVLocalSnapshot {
 
 export interface WebDAVJournal {
   baseListsHash: string
+  baseLists?: WebDAVListsBase
   baseDislikeHash: string
   remoteLastModified: number
   lastSync: number
@@ -124,14 +129,18 @@ export class WebDAVEngine {
   ) {
     this.options.guard()
     const nextModified = Math.max(this.now(), previousRemoteModified + 1)
-    const content = serializeWebDAVPlaylistsFile(local, nextModified, extras)
+    const cleanExtras: WebDAVRemoteExtras = { ...extras }
+    delete cleanExtras.tombstones
+    const content = serializeWebDAVPlaylistsFile(local, nextModified, cleanExtras)
     await this.options.transport.writePlaylists(this.options.syncPath(), content)
+    const localHash = hashWebDAVLists(local.lists)
     this.save({
-      baseListsHash: hashWebDAVLists(local.lists),
+      baseListsHash: localHash,
+      baseLists: buildWebDAVListsBase(local.lists, localHash),
       baseDislikeHash: hashWebDAVDislike(local.dislike),
       remoteLastModified: nextModified,
       lastSync: this.now(),
-      extras,
+      extras: cleanExtras,
     })
     this.conflict = null
     this.lastAction = 'uploaded'
@@ -142,8 +151,10 @@ export class WebDAVEngine {
     this.options.backup(local)
     await this.options.apply(remote.data, hashWebDAVSnapshot(local))
     const effectiveDislike = typeof remote.data.dislike == 'string' ? remote.data.dislike : local.dislike
+    const remoteHash = hashWebDAVLists(remote.data.lists)
     this.save({
-      baseListsHash: hashWebDAVLists(remote.data.lists),
+      baseListsHash: remoteHash,
+      baseLists: buildWebDAVListsBase(remote.data.lists, remoteHash),
       baseDislikeHash: hashWebDAVDislike(effectiveDislike),
       remoteLastModified: remote.lastModified,
       lastSync: this.now(),
@@ -234,21 +245,37 @@ export class WebDAVEngine {
       const hasRemoteDislike = typeof remote.data.dislike == 'string'
       const remoteDislikeHash = typeof remote.data.dislike == 'string' ? hashWebDAVDislike(remote.data.dislike) : ''
 
-      // When remote hasn't changed since our last sync, allow pure local reorder/additions to preserve local order;
-      // otherwise use remote as canonical base order and append local additions to guarantee 1-round convergence (no ping-pong).
-      const remoteUnchangedSinceBase =
-        Boolean(this.options.journal.baseListsHash) &&
-        remoteListsHash == this.options.journal.baseListsHash
-      const mergedLists = remoteUnchangedSinceBase
-        ? mergeWebDAVLists(remote.data.lists, local.lists)
-        : mergeWebDAVLists(local.lists, remote.data.lists)
+      // Upgrade self-healing: journals persisted before v3.5.4 only stored baseListsHash without
+      // baseLists. Whenever either side still matches baseListsHash, reconstruct the exact base
+      // snapshot on the fly so the very first post-upgrade sync honors deletions & reorders.
+      let effectiveBaseLists = this.options.journal.baseLists
+      if (!effectiveBaseLists && this.options.journal.baseListsHash) {
+        if (remoteListsHash == this.options.journal.baseListsHash) {
+          effectiveBaseLists = buildWebDAVListsBase(remote.data.lists, remoteListsHash)
+        } else if (localListsHash == this.options.journal.baseListsHash) {
+          effectiveBaseLists = buildWebDAVListsBase(local.lists, localListsHash)
+        }
+      }
+
+      const { lists: mergedLists, tombstones: mergedTombstones } = mergeWebDAVListsWithBase(
+        local.lists,
+        remote.data.lists,
+        effectiveBaseLists,
+        localListsHash,
+        remoteListsHash,
+        remote.extras.tombstones,
+        this.now(),
+      )
       const mergedDislike = mergeWebDAVDislike(local.dislike, remote.data.dislike)
       const mergedListsHash = hashWebDAVLists(mergedLists)
       const mergedDislikeHash = hashWebDAVDislike(mergedDislike)
+      const remoteTombstonesCanon = canonicalWebDAVTombstonesJSON(remote.extras.tombstones)
+      const mergedTombstonesCanon = canonicalWebDAVTombstonesJSON(mergedTombstones)
 
       const needApplyLocal = mergedListsHash != localListsHash || mergedDislikeHash != localDislikeHash
       const needUploadRemote =
         mergedListsHash != remoteListsHash ||
+        mergedTombstonesCanon != remoteTombstonesCanon ||
         (hasRemoteDislike ? mergedDislikeHash != remoteDislikeHash : mergedDislike.length > 0)
 
       if (needApplyLocal) {
@@ -259,23 +286,28 @@ export class WebDAVEngine {
         )
       }
 
+      const nextExtras: WebDAVRemoteExtras = { ...remote.extras }
+      if (hasAnyWebDAVTombstones(mergedTombstones)) nextExtras.tombstones = mergedTombstones
+      else delete nextExtras.tombstones
+
       let nextRemoteModified = remote.lastModified
       if (needUploadRemote) {
         nextRemoteModified = Math.max(this.now(), remote.lastModified + 1)
         const content = serializeWebDAVPlaylistsFile(
           { lists: mergedLists, dislike: mergedDislike },
           nextRemoteModified,
-          remote.extras,
+          nextExtras,
         )
         await this.options.transport.writePlaylists(this.options.syncPath(), content)
       }
 
       this.save({
         baseListsHash: mergedListsHash,
+        baseLists: buildWebDAVListsBase(mergedLists, mergedListsHash),
         baseDislikeHash: mergedDislikeHash,
         remoteLastModified: nextRemoteModified,
         lastSync: this.now(),
-        extras: remote.extras,
+        extras: nextExtras,
       })
       this.conflict = null
 

@@ -58,10 +58,10 @@ export const searchTracks = async(source: RecommendationSource, keyword: string,
     const body = await fetchBody('https://interface.music.163.com/eapi/batch', {
       method: 'post',
       headers: { 'User-Agent': 'Mozilla/5.0', origin: 'https://music.163.com' },
-      form: eapi('/api/search/song/list/page', { keyword, needCorrect: '1', channel: 'typing', offset: (page - 1) * 20, scene: 'normal', total: true, limit: 20 }),
+      form: eapi('/api/cloudsearch/pc', { s: keyword, type: 1, limit: 20, total: page == 1, offset: (page - 1) * 20 }),
     }, signal)
     if (body?.code != 200) throw new Error('recommend__error_search')
-    return toRows(wySearch.handleResult(body.data?.resources ?? []), source, 'search')
+    return toRows(wySearch.handleResult(body.result?.songs ?? body.data?.resources ?? []), source, 'search')
   }
   return searchBilibiliTracks(keyword, signal, 'totalrank', page)
 }

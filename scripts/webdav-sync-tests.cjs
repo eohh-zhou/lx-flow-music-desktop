@@ -804,6 +804,11 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
       }],
       ['@flow_listening_device_id_v1', 'mobile-e2e-1'],
     ])
+    const mobileStorageMock = {
+      getData: async k => (mobileStorage.has(k) ? plain(mobileStorage.get(k)) : null),
+      saveData: async(k, v) => { mobileStorage.set(k, plain(v)) },
+      saveDataAtomic: async entries => { for (const [k, v] of entries) mobileStorage.set(k, plain(v)) },
+    }
     const mobileSetting = {
       setting: {
         'sync.webdav.enable': true,
@@ -822,10 +827,7 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
       'react-native-background-timer': { setInterval: () => 1 },
       '@/store/player/state': { isPlay: false, playRate: 1, musicInfo: { id: '' } },
       '@/plugins/player': { getPosition: async() => 0 },
-      '@/plugins/storage': {
-        getData: async k => (mobileStorage.has(k) ? plain(mobileStorage.get(k)) : null),
-        saveDataAtomic: async entries => { for (const [k, v] of entries) mobileStorage.set(k, plain(v)) },
-      },
+      '@/plugins/storage': mobileStorageMock,
     }, mobileGlobals)('src/core/player/listeningStats.ts')
     const mobileMerge = loadMobile()('src/core/sync/webdavMerge.ts')
     const mobileArchive = loadMobile()('src/core/player/listeningArchive.ts')
@@ -862,6 +864,7 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
       './opQueue': { clearOperationQueue: async() => {}, loadOperationQueue: async() => {} },
       '@/core/userApi.ts': { overwriteUserApis: async() => {} },
       '@/utils/data': { getPlayHistory: async() => [], savePlayHistory: async() => {} },
+      '@/plugins/storage': mobileStorageMock,
       '@/utils/data/download': { normalizeDownloadTasksForSync: t => t, normalizeRemoteSyncedDownloadTasks: t => t, saveDownloadTasks: async() => {} },
       '@/store/download/state': { tasks: [] },
       '@/core/player/listeningStats': mobileListening,
@@ -878,6 +881,7 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
     }
   } else {
     let mobileRemoteDevices = {}
+    let mobileListsBase = null
     const mobileOwnLedger = {
       deviceId: 'mobile-e2e-1',
       platform: 'mobile',
@@ -902,7 +906,13 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
       const remotePl = rawPl ? JSON.parse(rawPl) : null
       const remoteLists = remotePl ? utils.normalizeWebDAVLists(remotePl.data) : null
       const portableLocal = utils.normalizeWebDAVLists(stripLocalTracks(mobileLists))
-      const mergedPortable = remoteLists ? utils.mergeWebDAVLists(portableLocal, remoteLists) : portableLocal
+      const localHash = engineMod.hashWebDAVLists(portableLocal)
+      const remoteHash = remoteLists ? engineMod.hashWebDAVLists(remoteLists) : ''
+      const mergeOut = remoteLists
+        ? utils.mergeWebDAVListsWithBase(portableLocal, remoteLists, mobileListsBase, localHash, remoteHash, remotePl.tombstones)
+        : { lists: portableLocal, tombstones: { playlists: {}, tracks: {} } }
+      const mergedPortable = mergeOut.lists
+      const mergedTombstones = mergeOut.tombstones
       const localOnlyDefault = mobileLists.defaultList.filter(t => t.source == 'local')
       const nextLocalLists = {
         defaultList: [...mergedPortable.defaultList, ...localOnlyDefault],
@@ -916,16 +926,20 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
       }
       const nextRemoteCanonical = utils.canonicalWebDAVListsJSON(mergedPortable)
       const prevRemoteCanonical = remoteLists ? utils.canonicalWebDAVListsJSON(remoteLists) : ''
-      if (!remotePl || nextRemoteCanonical != prevRemoteCanonical) {
+      const nextTombsCanonical = utils.canonicalWebDAVTombstonesJSON(mergedTombstones)
+      const prevTombsCanonical = utils.canonicalWebDAVTombstonesJSON(remotePl?.tombstones)
+      if (!remotePl || nextRemoteCanonical != prevRemoteCanonical || nextTombsCanonical != prevTombsCanonical) {
         const payload = {
-          version: '1.0',
-          updatedAt: Date.now(),
+          version: '2',
+          lastModified: Date.now(),
           data: mergedPortable,
           ...(typeof remotePl?.dislike == 'string' ? { dislike: remotePl.dislike } : {}),
+          ...(utils.hasAnyWebDAVTombstones(mergedTombstones) ? { tombstones: mergedTombstones } : {}),
         }
         mobilePlaylistUploads++
         transport.files.set(plPath, JSON.stringify(payload, null, 2))
       }
+      mobileListsBase = utils.buildWebDAVListsBase(mergedPortable, engineMod.hashWebDAVLists(mergedPortable))
 
       const listPath = '/LX_Music/listening_archive.json'
       const rawList = transport.files.get(listPath)
@@ -1004,5 +1018,122 @@ test('End-to-end Desktop <-> Mobile alternating 6-round WebDAV sync converges in
   assert.equal(desktopReport.tracks.find(t => t.track.id == 'tx_shared').seconds, 600)
   assert.equal(mobileTotals.sharedSeconds, 600)
 
+  // Round 7: Mobile reorders tracks inside userList[0] -> Desktop MUST adopt new order without reverting!
+  mobileLists.userList[0].list.reverse()
+  assert.equal(mobileLists.userList[0].list.map(t => t.id).join(','), 'tx_shared_m,tx_shared_d')
+  await runMobileSync()
+  await desktop.engine.sync()
+  assert.equal(mobileLists.userList[0].list.map(t => t.id).join(','), 'tx_shared_m,tx_shared_d')
+  assert.equal(desktop.value.lists.userList[0].list.map(t => t.id).join(','), 'tx_shared_m,tx_shared_d')
+
+  // Round 8: Mobile deletes userList[0] -> Desktop MUST delete it too (NEVER resurrect deleted playlist!)
+  mobileLists.userList = []
+  await runMobileSync()
+  assert.equal(mobileLists.userList.length, 0)
+  await desktop.engine.sync()
+  assert.equal(desktop.value.lists.userList.length, 0)
+  await runMobileSync()
+  assert.equal(mobileLists.userList.length, 0)
+
+  // Round 9: Concurrent offline additions on both sides -> BOTH survive additively!
+  mobileLists.defaultList.push(makeSong('m_after'))
+  desktop.value.lists.defaultList.push(makeSong('d_after'))
+  await runMobileSync()
+  await desktop.engine.sync()
+  await runMobileSync()
+  assert.ok(desktop.value.lists.defaultList.some(t => t.id == 'tx_m_after'))
+  assert.ok(desktop.value.lists.defaultList.some(t => t.id == 'tx_d_after'))
+  assert.ok(mobileLists.defaultList.some(t => t.id == 'tx_m_after'))
+  assert.ok(mobileLists.defaultList.some(t => t.id == 'tx_d_after'))
+
   db.close()
+})
+
+test('Desktop upgrade self-healing: legacy journal with baseListsHash but missing baseLists honors first post-upgrade deletion & reorder', async() => {
+  const transport = createMemoryTransport()
+  const baseLists = utils.normalizeWebDAVLists({
+    defaultList: [makeSong('a'), makeSong('b')],
+    loveList: [],
+    userList: [{ id: 'pl_6', name: '6', locationUpdateTime: null, list: [makeSong('s1'), makeSong('s2')] }],
+  })
+  const baseHash = engineMod.hashWebDAVLists(baseLists)
+
+  // Scenario 1: Desktop upgraded from v3.5.3 (has baseListsHash, no baseLists), local unchanged,
+  //             while mobile deleted playlist 'pl_6' with tombstone -> Desktop MUST adopt deletion on first sync!
+  const remoteAfterMobileDelete = utils.normalizeWebDAVLists({
+    defaultList: [makeSong('b'), makeSong('a')],
+    loveList: [],
+    userList: [],
+  })
+  await transport.writePlaylists(
+    '/LX_Music/',
+    utils.serializeWebDAVPlaylistsFile(
+      { lists: remoteAfterMobileDelete, dislike: '' },
+      2000,
+      { tombstones: { playlists: { pl_6: 2000 }, tracks: {} } },
+    ),
+  )
+
+  let localState = { lists: plain(baseLists), dislike: '' }
+  const journal1 = {
+    baseListsHash: baseHash,
+    baseDislikeHash: engineMod.hashWebDAVDislike(''),
+    remoteLastModified: 1000,
+    lastSync: 1000,
+    extras: {},
+  }
+  const engine1 = new engineMod.WebDAVEngine({
+    transport,
+    journal: journal1,
+    persist: next => Object.assign(journal1, plain(next)),
+    syncPath: () => '/LX_Music/',
+    local: async() => plain(localState),
+    apply: async data => { localState = { lists: plain(data.lists), dislike: data.dislike ?? localState.dislike } },
+    backup: () => {},
+    guard: () => {},
+    now: () => 3000,
+  })
+  await engine1.sync()
+  assert.equal(localState.lists.userList.length, 0)
+  assert.equal(localState.lists.defaultList.map(t => t.id).join(','), 'tx_b,tx_a')
+  assert.ok(journal1.baseLists, 'Journal should now persist full baseLists')
+
+  // Scenario 2: Legacy desktop deletes 'pl_6' locally before first sync while remote still matches baseHash ->
+  //             Desktop MUST keep deletion and emit tombstone to cloud!
+  const transport2 = createMemoryTransport()
+  await transport2.writePlaylists(
+    '/LX_Music/',
+    utils.serializeWebDAVPlaylistsFile({ lists: baseLists, dislike: '' }, 1000, {}),
+  )
+  let localState2 = {
+    lists: utils.normalizeWebDAVLists({
+      defaultList: [makeSong('a'), makeSong('b')],
+      loveList: [],
+      userList: [],
+    }),
+    dislike: '',
+  }
+  const journal2 = {
+    baseListsHash: baseHash,
+    baseDislikeHash: engineMod.hashWebDAVDislike(''),
+    remoteLastModified: 1000,
+    lastSync: 1000,
+    extras: {},
+  }
+  const engine2 = new engineMod.WebDAVEngine({
+    transport: transport2,
+    journal: journal2,
+    persist: next => Object.assign(journal2, plain(next)),
+    syncPath: () => '/LX_Music/',
+    local: async() => plain(localState2),
+    apply: async data => { localState2 = { lists: plain(data.lists), dislike: data.dislike ?? localState2.dislike } },
+    backup: () => {},
+    guard: () => {},
+    now: () => 4000,
+  })
+  await engine2.sync()
+  assert.equal(localState2.lists.userList.length, 0)
+  const remote2 = await transport2.readPlaylists('/LX_Music/')
+  assert.equal(remote2.data.lists.userList.length, 0)
+  assert.ok(remote2.extras.tombstones?.playlists?.pl_6 > 0)
 })

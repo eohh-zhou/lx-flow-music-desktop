@@ -32,6 +32,22 @@ export interface SyncedListeningArchiveFile {
   devices: Record<string, SyncedDeviceListeningLedger>
 }
 
+export interface WebDAVListsBase {
+  hash: string
+  defaultIds: string[]
+  loveIds: string[]
+  userLists: Array<{
+    id: string
+    name: string
+    trackIds: string[]
+  }>
+}
+
+export interface WebDAVTombstones {
+  playlists: Record<string, number>
+  tracks: Record<string, Record<string, number>>
+}
+
 export interface WebDAVSyncData {
   lists: LX.Sync.List.ListData
   dislike?: string
@@ -41,6 +57,7 @@ export interface WebDAVRemoteExtras {
   playHistory?: unknown[]
   downloadTasks?: unknown[]
   tempList?: unknown[]
+  tombstones?: WebDAVTombstones
 }
 
 export interface WebDAVRemoteFile {

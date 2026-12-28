@@ -727,6 +727,7 @@ test('Recommendation view cancels stale platform jobs and retains cached songs o
     '@renderer/utils/recommendation/softwareData': { getOwnedLibraryKeys: async() => new Set(ownedKeys) },
     '@renderer/utils/recommendation/useVisibleArtists': { __esModule: true, default() {} },
     '@renderer/views/songList/List/components/AiRecommendationSettings.vue': {},
+    '@renderer/views/Listening/AnnualReportModal.vue': {},
     './SoftwareRecommendations.vue': {},
   }, { window: { app_event: { on() {}, off() {} } } }, source)
   const scope = vue.effectScope()

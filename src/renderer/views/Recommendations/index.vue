@@ -3,6 +3,7 @@
     <nav :class="$style.modes" :aria-label="$t('recommend__title')">
       <button type="button" :class="{[$style.selectedMode]: viewMode == 'software'}" :aria-pressed="viewMode == 'software'" @click="switchMode('software')">{{ $t('software__title') }}</button>
       <button type="button" :class="{[$style.selectedMode]: viewMode == 'ai'}" :aria-pressed="viewMode == 'ai'" @click="switchMode('ai')">{{ $t('software__ai_tab') }}</button>
+      <button type="button" :class="$style.annualPill" @click="showAnnualReport = true">✦ {{ currentYear }} 年度听歌报告</button>
     </nav>
     <SoftwareRecommendations v-if="viewMode == 'software'" />
     <template v-else>
@@ -87,6 +88,7 @@
       </footer>
       <AiRecommendationSettings v-model="showSettings" />
     </template>
+    <AnnualReportModal :visible="showAnnualReport" :initial-year="currentYear" @close="showAnnualReport = false" />
   </div>
 </template>
 
@@ -118,6 +120,7 @@ import type { TrackRecommendation } from '@renderer/utils/recommendation/ranking
 import type { RecommendationSource } from '@common/types/aiRecommendation'
 import AiRecommendationSettings from '@renderer/views/songList/List/components/AiRecommendationSettings.vue'
 import SoftwareRecommendations from './SoftwareRecommendations.vue'
+import AnnualReportModal from '@renderer/views/Listening/AnnualReportModal.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -129,6 +132,8 @@ const stage = ref('')
 const message = ref('')
 const feedbackText = ref('')
 const showSettings = ref(false)
+const showAnnualReport = ref(false)
+const currentYear = String(new Date().getFullYear())
 const panelCollapsed = ref(false)
 const resultsContainer = ref<HTMLElement | null>(null)
 const listRef = ref<{ openCollectMultiple: (musics: LX.Music.MusicInfoOnline[]) => void } | null>(null)
@@ -412,7 +417,8 @@ onBeforeUnmount(() => {
 <style lang="less" module>
 @import '@renderer/assets/styles/layout.less';
 .container { height: 100%; min-height: 0; display: flex; flex-direction: column; padding: 0 12px; box-sizing: border-box; button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; } }
-.modes { display: flex; flex: none; gap: 20px; padding: 2px 0 12px; button { border: none; border-bottom: 2px solid transparent; padding: 8px 0; background: none; color: var(--color-font-label); font-size: 15px; cursor: pointer; &.selectedMode { color: var(--color-primary); border-bottom-color: var(--color-primary); } } }
+.modes { display: flex; align-items: center; flex: none; gap: 20px; padding: 2px 0 12px; button { border: none; border-bottom: 2px solid transparent; padding: 8px 0; background: none; color: var(--color-font-label); font-size: 15px; cursor: pointer; &.selectedMode { color: var(--color-primary); border-bottom-color: var(--color-primary); } } }
+.modes .annualPill { margin-left: auto; border: none; border-radius: 999px; padding: 6px 14px; font-size: 12px; font-weight: 700; color: #fff; background: linear-gradient(135deg, #8c5cf6, #ec4899); box-shadow: 0 6px 16px rgba(140, 92, 246, 0.28); transition: transform 0.2s; &:hover { transform: translateY(-1px); } }
 .platformHeader { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding-bottom: 10px; flex: none; }
 .platforms { display: flex; gap: 8px; button { display: inline-flex; gap: 7px; align-items: center; padding: 7px 10px; border: none; border-radius: 6px; color: var(--color-font-label); background: transparent; cursor: pointer; font-size: 12px; svg { fill: currentColor; } &:hover { color: var(--color-font); background: var(--color-primary-alpha-900); } &.selected { color: var(--color-primary); background: var(--color-primary-alpha-900); } } }
 .platformActions { display: flex; align-items: center; gap: 8px; }

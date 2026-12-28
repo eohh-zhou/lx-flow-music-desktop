@@ -7,6 +7,22 @@
     <main ref="contentElement" :class="[$style.content, 'scroll']" :aria-busy="loading">
       <p v-if="error" :class="$style.notice" role="alert">{{ error }}</p>
       <template v-if="tab != 'preferences'">
+        <section :class="$style.annualBanner">
+          <div :class="$style.annualBannerGlow" aria-hidden="true" />
+          <div :class="$style.annualBannerInfo">
+            <span :class="$style.annualBadge">ANNUAL REPORT · 沉浸动态版</span>
+            <h3>{{ annualYear }} 年度听歌报告已生成</h3>
+            <p>黑胶时光、热力年历、四季邮票、24H 星轨、年度词典与专属音乐人格卡，配乐沉浸回顾这一年。</p>
+          </div>
+          <div :class="$style.annualBannerActions">
+            <select v-if="annualYears.length > 1" v-model="annualYear" :class="$style.annualYearSelect" aria-label="选择年度报告年份">
+              <option v-for="y in annualYears" :key="y" :value="y">{{ y }} 年</option>
+            </select>
+            <button type="button" :class="$style.annualLaunchBtn" @click="showAnnualReport = true">
+              开启 {{ annualYear }} 年度报告 →
+            </button>
+          </div>
+        </section>
         <div :class="$style.filters">
           <div :class="$style.segment">
             <button type="button" :class="{ [$style.chosen]: periodKind == 'month' }" :aria-pressed="periodKind == 'month'" @click="switchKind('month')">{{ $t('listening__monthly') }}</button>
@@ -88,6 +104,7 @@
       </template>
     </main>
     <DislikeListModal v-model="showDislikes" />
+    <AnnualReportModal :visible="showAnnualReport" :initial-year="annualYear" @close="showAnnualReport = false" />
   </div>
 </template>
 
@@ -102,6 +119,7 @@ import { getListening, getListeningReport } from '@renderer/utils/recommendation
 import { changeListening, listeningPreferences as prefs, refreshListening } from '@renderer/store/listening'
 import { buildSoftwareProfile, type PreferenceBasis, type SoftwarePreference } from '@renderer/utils/recommendation/softwareProfile'
 import ListeningReportCard from './ListeningReport.vue'
+import AnnualReportModal from './AnnualReportModal.vue'
 import { formatListeningHours as hours, listeningHourRange } from './report'
 import DislikeListModal from '@renderer/views/Setting/components/DislikeListModal.vue'
 
@@ -120,6 +138,9 @@ const busy = ref(false)
 const loading = ref(false)
 const error = ref('')
 const showDislikes = ref(false)
+const showAnnualReport = ref(false)
+const annualYear = ref(currentDate.value.slice(0, 4))
+const annualYears = computed(() => [...new Set([currentDate.value.slice(0, 4), ...(overview.value?.periods ?? []).filter(p => p.length == 4)])].sort().reverse())
 const contentElement = ref<HTMLElement | null>(null)
 let revision = 0
 let disposed = false
@@ -211,6 +232,13 @@ onBeforeUnmount(() => { disposed = true; revision++; snapshot.value = null; tast
 .page button { cursor: pointer; background: none; border: 0; font: inherit; &:disabled { opacity: .45; cursor: default; } &:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; } }
 .tabs { display: flex; gap: 26px; border-bottom: 1px solid var(--color-primary-alpha-800); button { padding: 0 0 11px; font-size: 14px; color: var(--color-600); border-bottom: 2px solid transparent; } button.selected { color: var(--color-primary); border-color: var(--color-primary); } }
 .content { overflow-y: auto; min-height: 0; flex: 1; padding: 18px 8px 26px 0; }
+.annualBanner { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 18px 22px; margin-bottom: 18px; border-radius: 16px; background: linear-gradient(135deg, rgba(140, 92, 246, 0.16), rgba(236, 72, 153, 0.14), rgba(255, 148, 102, 0.16)); border: 1px solid rgba(140, 92, 246, 0.28); overflow: hidden; }
+.annualBannerGlow { position: absolute; right: -40px; top: -50px; width: 180px; height: 180px; border-radius: 50%; background: radial-gradient(circle, rgba(236, 72, 153, 0.25), transparent 70%); pointer-events: none; }
+.annualBannerInfo { position: relative; z-index: 1; min-width: 0; h3 { font-size: 17px; font-weight: 700; margin: 6px 0 4px; } p { font-size: 12px; color: var(--color-600); line-height: 1.6; } }
+.annualBadge { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; color: #7c3aed; padding: 3px 9px; border-radius: 999px; background: rgba(124, 58, 237, 0.14); }
+.annualBannerActions { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; flex: none; }
+.annualYearSelect { border: 1px solid rgba(124, 58, 237, 0.35); border-radius: 999px; padding: 6px 12px; background: var(--color-content-background); color: var(--color-font); font: inherit; font-size: 12px; cursor: pointer; }
+.annualBannerActions .annualLaunchBtn { padding: 9px 18px; border-radius: 999px; background: linear-gradient(135deg, #8c5cf6, #ec4899); color: #fff; font-size: 12px; font-weight: 700; box-shadow: 0 8px 20px rgba(140, 92, 246, 0.26); transition: transform 0.2s; &:hover { transform: translateY(-1px); } }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-bottom: 18px; select { border: 0; border-bottom: 1px solid var(--color-primary-alpha-700); background: transparent; color: var(--color-font); padding: 6px; font: inherit; option { background: var(--color-content-background); } } }
 .segment { display: flex; gap: 2px; background: var(--color-primary-alpha-900); padding: 3px; border-radius: 8px; button { padding: 5px 12px; color: var(--color-600); border-radius: 6px; &.chosen { background: var(--color-primary-alpha-700); color: var(--color-font); } } }
 .filters .shareEntry { color: var(--color-primary); font-size: 12px; padding: 7px 12px; border: 1px solid var(--color-primary-alpha-500); border-radius: 7px; }
